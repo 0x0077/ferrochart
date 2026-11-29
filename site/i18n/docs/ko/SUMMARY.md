@@ -1,4 +1,4 @@
-<!-- source: 11150d48c5 -->
+<!-- source: 64c3228c9e -->
 # Summary
 
 [소개](introduction.md)
@@ -35,6 +35,7 @@
 
 # 더 알아보기
 
+- [AI 어시스턴트](ai-assistants.md)
 - [쿡북](cookbook.md)
 - [lightweight-charts에서 마이그레이션](migrate.md)
 - [렌더링 동작 방식](rendering.md)

@@ -163,6 +163,23 @@ C、C# 和 C++ 通过 C ABI 调用，见 [C, C++ and C#](https://ferrochart.com/
 - [JavaScript API 参考](https://ferrochart.com/docs/api)和 [Rust API](https://ferrochart.com/docs/rust-api)
 - [从 lightweight-charts 迁移](https://ferrochart.com/docs/migrate) · [渲染原理](https://ferrochart.com/docs/rendering) · [性能指南](https://ferrochart.com/docs/performance)
 
+## AI 编程助手
+
+安装 [FerroChart skill](skills/ferrochart/README.md)，让助手按平台查阅安装方式、
+API 和示例。在 Claude Code 中运行：
+
+```text
+/plugin marketplace add 0x0077/ferrochart
+/plugin install ferrochart@ferrochart
+```
+
+在插件面板中选择 Install。手动安装时，将 `skills/ferrochart/`（包含
+`references/`）复制到 `~/.claude/skills/ferrochart`。其他支持 Agent Skills
+的工具可将同一目录放到各自的 skill 目录。详见
+[AI 编程助手指南](https://ferrochart.com/zh/docs/ai-assistants)、
+[llms.txt 索引](https://ferrochart.com/llms.txt)和
+[完整文本指南](https://ferrochart.com/llms-full.txt)。
+
 ## 架构
 
 ```

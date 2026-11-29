@@ -1,0 +1,9 @@
+{
+  "name": "ferrochart",
+  "version": "1.0.0",
+  "description": "FerroChart API guidance and examples for coding assistants.",
+  "author": { "name": "FerroChart" },
+  "homepage": "https://ferrochart.com/docs/ai-assistants",
+  "repository": "https://github.com/0x0077/ferrochart",
+  "license": "Apache-2.0"
+}

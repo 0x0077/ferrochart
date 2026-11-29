@@ -1,4 +1,4 @@
-<!-- source: 11150d48c5 -->
+<!-- source: 64c3228c9e -->
 # Summary
 
 [はじめに](introduction.md)
@@ -35,6 +35,7 @@
 
 # さらに詳しく
 
+- [AIアシスタント](ai-assistants.md)
 - [クックブック](cookbook.md)
 - [lightweight-charts からの移行](migrate.md)
 - [レンダリングの仕組み](rendering.md)

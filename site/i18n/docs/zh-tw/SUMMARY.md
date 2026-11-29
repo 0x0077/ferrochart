@@ -1,4 +1,4 @@
-<!-- source: 11150d48c5 -->
+<!-- source: 64c3228c9e -->
 # Summary
 
 [簡介](introduction.md)
@@ -35,6 +35,7 @@
 
 # 進階
 
+- [AI 助手](ai-assistants.md)
 - [實用配方](cookbook.md)
 - [從 lightweight-charts 遷移](migrate.md)
 - [渲染原理](rendering.md)

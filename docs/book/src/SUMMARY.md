@@ -34,6 +34,7 @@
 
 # Going further
 
+- [AI assistants](ai-assistants.md)
 - [Cookbook](cookbook.md)
 - [Migrating from lightweight-charts](migrate.md)
 - [How rendering works](rendering.md)

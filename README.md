@@ -167,6 +167,23 @@ with its source code.
 - [JavaScript API reference](https://ferrochart.com/docs/api) and the [Rust API](https://ferrochart.com/docs/rust-api)
 - [Migrating from lightweight-charts](https://ferrochart.com/docs/migrate) · [How rendering works](https://ferrochart.com/docs/rendering) · [Performance guide](https://ferrochart.com/docs/performance)
 
+## AI assistants
+
+Install the [FerroChart skill](skills/ferrochart/README.md) for platform-specific
+setup, API guidance and examples. In Claude Code:
+
+```text
+/plugin marketplace add 0x0077/ferrochart
+/plugin install ferrochart@ferrochart
+```
+
+Choose Install in the plugin panel. For manual installation, copy
+`skills/ferrochart/` (including `references/`) to `~/.claude/skills/ferrochart`.
+Other tools supporting Agent Skills can use the same directory in their skill
+location. See [AI assistants](https://ferrochart.com/docs/ai-assistants), the
+[llms.txt index](https://ferrochart.com/llms.txt) and
+[full-text guide](https://ferrochart.com/llms-full.txt).
+
 ## Architecture
 
 ```

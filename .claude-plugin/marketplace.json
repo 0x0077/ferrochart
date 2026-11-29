@@ -1,0 +1,12 @@
+{
+  "name": "ferrochart",
+  "description": "FerroChart skills for coding assistants.",
+  "owner": { "name": "FerroChart" },
+  "plugins": [
+    {
+      "name": "ferrochart",
+      "source": "./",
+      "description": "FerroChart API guidance and examples for coding assistants."
+    }
+  ]
+}
