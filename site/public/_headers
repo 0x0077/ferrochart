@@ -22,6 +22,9 @@
 /og.png
   Cache-Control: public, max-age=86400
 
+/og-pro.jpg
+  Cache-Control: public, max-age=86400
+
 # The card-image renderer is not a page for people or search engines.
 /thumb
   X-Robots-Tag: noindex
