@@ -34,6 +34,8 @@ const TEXT = {
 
 /** Canvases narrower than this (CSS px) have the ticket docked, not floating. */
 const DOCK_BELOW = 480;
+/** Room (CSS px) under the position for a label that does not fit inside. */
+const LABEL_ROOM = 34;
 
 function el(tag, style, parent) {
   const e = document.createElement(tag);
@@ -194,7 +196,7 @@ export function createTradeTicket(chart, series, options) {
     const x = i === null ? canvas.clientWidth / 2 : chart.logicalToCoordinate(i);
     const clamp = (v, hi) => Math.max(4, Math.min(v, hi - 4));
     const left = canvas.offsetLeft + clamp(x, canvas.clientWidth - box.offsetWidth);
-    const top = canvas.offsetTop + clamp(Math.max(...ys) + 8, canvas.clientHeight - box.offsetHeight);
+    const top = canvas.offsetTop + clamp(Math.max(...ys) + LABEL_ROOM, canvas.clientHeight - box.offsetHeight);
     box.style.transform = `translate(${Math.round(left)}px, ${Math.round(top)}px)`;
     box.style.visibility = 'visible';
   }

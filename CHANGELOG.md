@@ -28,6 +28,8 @@ application.
 
 ### Changed
 
+- Labels of long and short positions that would cover each other or a handle
+  are stacked outside the position.
 - `PriceLineOptions` has two new fields: Rust struct literals without
   `..Default::default()` need them.
 

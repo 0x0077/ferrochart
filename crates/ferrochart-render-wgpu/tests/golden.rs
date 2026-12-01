@@ -21,9 +21,9 @@ use ferrochart_core::price_scale::{PriceScaleMode, ScaleSide};
 use ferrochart_core::render::Renderer;
 use ferrochart_core::testing::{
     at_price_markers_scene, band_scene, bar_flags_scene, cjk_text_scene, clustered_markers_scene,
-    drawings_scene, drawings2_scene, image_markers_scene, merged_axis_scene, percentage_scene,
-    points_scene, positions_scene, quote_card_scene, random_walk, series_kinds_scene, synced_scene,
-    transform_scene,
+    compact_positions_scene, drawings_scene, drawings2_scene, image_markers_scene,
+    merged_axis_scene, percentage_scene, points_scene, positions_scene, quote_card_scene,
+    random_walk, series_kinds_scene, synced_scene, transform_scene,
 };
 use ferrochart_core::theme::Theme;
 use ferrochart_core::{Chart, ChartOptions};
@@ -69,6 +69,8 @@ enum Density {
     Drawings2,
     /// `positions_scene` (r27).
     Positions,
+    /// `compact_positions_scene` (r27).
+    CompactPositions,
     /// Candles and volume panes with a crosshair and range from a synced
     /// chart.
     Synced,
@@ -139,6 +141,10 @@ fn chart(theme: Theme, density: Density) -> Chart {
     }
     if let Density::Positions = density {
         positions_scene(&mut chart, START).unwrap();
+        return chart;
+    }
+    if let Density::CompactPositions = density {
+        compact_positions_scene(&mut chart, START).unwrap();
         return chart;
     }
     if let Density::Synced = density {
@@ -236,6 +242,7 @@ fn chart(theme: Theme, density: Density) -> Chart {
         | Density::Drawings
         | Density::Drawings2
         | Density::Positions
+        | Density::CompactPositions
         | Density::Synced
         | Density::Transform(_)
         | Density::Points
@@ -264,6 +271,7 @@ fn chart(theme: Theme, density: Density) -> Chart {
         | Density::Drawings
         | Density::Drawings2
         | Density::Positions
+        | Density::CompactPositions
         | Density::Synced
         | Density::Transform(_)
         | Density::Points
@@ -745,6 +753,24 @@ fn golden_light_positions() {
 #[test]
 fn golden_dark_positions() {
     check("dark_positions", Theme::dark(), Density::Positions);
+}
+
+#[test]
+fn golden_light_compact_positions() {
+    check(
+        "light_compact_positions",
+        Theme::light(),
+        Density::CompactPositions,
+    );
+}
+
+#[test]
+fn golden_dark_compact_positions() {
+    check(
+        "dark_compact_positions",
+        Theme::dark(),
+        Density::CompactPositions,
+    );
 }
 
 #[test]

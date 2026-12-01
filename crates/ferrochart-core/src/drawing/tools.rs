@@ -69,6 +69,10 @@ const LOSS: Rgba = Rgba::hex(0x00EF_5350).with_alpha(50);
 const WHITE: Rgba = Rgba::hex(0x00FF_FFFF);
 /// Gap between a line and its label (CSS px).
 const LABEL_GAP: f32 = 4.0;
+/// Padding of a label's box, CSS px.
+const LABEL_PADDING: f32 = 3.0;
+/// Room kept between a position's labels and its handles, CSS px.
+const HANDLE_GAP: f32 = 1.5;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Shape {
@@ -255,6 +259,134 @@ fn write_signed_price(ctx: &DrawingCtx<'_>, out: &mut impl Write, v: f64) {
     ctx.write_price(out, v);
 }
 
+/// What the places of a position's labels depend on (physical px).
+struct PositionLabels {
+    plot: RectPx,
+    x0: f32,
+    x1: f32,
+    entry: f32,
+    target: f32,
+    stop: f32,
+    line_height: f32,
+    padding: f32,
+    /// Distance from a handle's center that labels keep.
+    clear: f32,
+    /// Text widths of the target, stop and ratio labels, 0 for none.
+    widths: [f32; 3],
+}
+
+impl PositionLabels {
+    /// Centers of the target, stop and ratio labels. The first two are inside
+    /// the bands and the ratio is on the entry line if they fit there. One
+    /// that would cover another label or a handle goes outside the position,
+    /// on its own side if there is room, else between the handles of a band
+    /// or on the other side.
+    fn layout(&self) -> [PointPx; 3] {
+        let &Self {
+            plot,
+            entry,
+            clear,
+            target,
+            stop,
+            ..
+        } = self;
+        let box_h = self.line_height + 2.0 * self.padding;
+        let center = (self.x0 + self.x1) * 0.5;
+        let half = (self.x1 - self.x0) * 0.5;
+        let fits = |w: f32| w * 0.5 + self.padding + clear <= half;
+        let edges = [target, stop];
+        let inner = edges.map(|e| {
+            let d = self.line_height * 0.5 + 2.0;
+            if e < entry { e + d } else { e - d }
+        });
+        let mut out = [inner[0], inner[1], entry].map(|y| PointPx { x: center, y });
+        let top = entry.min(target).min(stop);
+        let bottom = entry.max(target).max(stop);
+        if bottom < plot.y || top > plot.bottom() {
+            return out;
+        }
+
+        let has_ratio = self.widths[2] > 0.0;
+        let ratio_inline = has_ratio && fits(self.widths[2]);
+        // y of the labels placed so far.
+        let mut placed = [None, None, ratio_inline.then_some(entry)];
+        let on_line = if ratio_inline { box_h } else { 0.0 };
+        let gap = box_h - 0.01;
+        let row = clear + box_h * 0.5;
+        let up = (top - row).min(entry - on_line);
+        let down = (bottom + row).max(entry + on_line);
+        for k in [0, 1, 2] {
+            // A label of a line out of view stays at that line.
+            let edge = [target, stop, entry][k];
+            let at_line = k == 2 && (!has_ratio || ratio_inline);
+            if at_line || edge < plot.y || edge > plot.bottom() {
+                continue;
+            }
+            let free = |y: f32, placed: &[Option<f32>; 3]| {
+                y - box_h * 0.5 >= plot.y
+                    && y + box_h * 0.5 <= plot.bottom()
+                    && placed
+                        .iter()
+                        .all(|p| p.is_none_or(|p| (p - y).abs() >= gap))
+            };
+            if let Some(&y) = inner.get(k) {
+                let d = if edge < entry { entry - y } else { y - entry };
+                if fits(self.widths[k]) && d >= box_h * 0.5 && free(y, &placed) {
+                    placed[k] = Some(y);
+                    continue;
+                }
+            }
+            let above = match k {
+                0 => target < entry || (target <= entry && stop > entry),
+                1 => stop < entry || (stop <= entry && target > entry),
+                _ => true,
+            };
+            let stack = |above: bool| {
+                [0.0, 1.0, 2.0].into_iter().map(move |n| {
+                    if above {
+                        up - n * box_h
+                    } else {
+                        down + n * box_h
+                    }
+                })
+            };
+            // Inside the bands, next to the edges or the entry line.
+            let first = if k == 2 {
+                [entry, target, stop]
+            } else {
+                [edge, entry, edges[1 - k]]
+            };
+            let bands = first
+                .into_iter()
+                .flat_map(|e| [e - row, e + row])
+                .filter(|&y| {
+                    y > top
+                        && y < bottom
+                        && [entry, target, stop]
+                            .iter()
+                            .all(|r| (r - y).abs() >= row - 0.01)
+                });
+            let y = stack(above)
+                .chain(bands)
+                .chain(stack(!above))
+                .find(|&y| free(y, &placed))
+                // No room anywhere: in view.
+                .unwrap_or_else(|| {
+                    let y = if above { up } else { down };
+                    y.max(plot.y + box_h * 0.5).min(plot.bottom() - box_h * 0.5)
+                });
+            out[k].y = y;
+            placed[k] = Some(y);
+            let reach = self.widths[k] * 0.5 + self.padding;
+            let (lo, hi) = (plot.x + reach, plot.right() - reach);
+            if self.x1 > plot.x && self.x0 < plot.right() && lo <= hi {
+                out[k].x = center.max(lo).min(hi);
+            }
+        }
+        out
+    }
+}
+
 impl Builtin {
     fn label(&self, ctx: &DrawingCtx<'_>, align: TextAlign, bg: Option<Rgba>) -> Label {
         Label {
@@ -263,7 +395,7 @@ impl Builtin {
             align,
             bg: bg.map(|color| LabelBg {
                 color,
-                padding: ctx.px(crate::geom::Css(3.0)),
+                padding: ctx.px(crate::geom::Css(LABEL_PADDING)),
             }),
         }
     }
@@ -447,18 +579,9 @@ impl Builtin {
         out.line(PointPx { x: x0, y }, PointPx { x: x1, y }, stroke);
         let sign = if long { 1.0 } else { -1.0 };
         let pct = |p: f64| sign * (p - e.price) / e.price.abs() * 100.0;
-        let xc = (x0 + x1) * 0.5;
-        let font = ctx.font(self.style.font_size);
-        let h = ctx.line_height(font);
-        let inside = |y: f32| {
-            if y < ye {
-                y + h * 0.5 + 2.0
-            } else {
-                y - h * 0.5 - 2.0
-            }
-        };
-        for (name, a, y, color) in [("Target", t, yt, PROFIT), ("Stop", s, ys, LOSS)] {
-            let mut label = StackStr::<64>::new();
+        let mut labels = [const { StackStr::<64>::new() }; 3];
+        let [target, stop, ratio] = &mut labels;
+        for (name, a, label) in [("Target", t, target), ("Stop", s, stop)] {
             if let Some(q) = self.quantity {
                 let pnl = sign * (a.price - e.price) * q;
                 let minus = if pnl < 0.0 { '-' } else { '+' };
@@ -471,21 +594,11 @@ impl Builtin {
                 );
             } else {
                 let _ = write!(label, "{name} ");
-                ctx.write_price(&mut label, a.price);
+                ctx.write_price(label, a.price);
                 let _ = write!(label, " ({:+.2}%)", pct(a.price));
             }
-            let pos = PointPx {
-                x: xc,
-                y: inside(y),
-            };
-            out.text(
-                pos,
-                label.as_str(),
-                self.label(ctx, TextAlign::Center, Some(color.with_alpha(230))),
-            );
         }
         let risk = (e.price - s.price).abs();
-        let mut ratio = StackStr::<64>::new();
         if let Some(q) = self.quantity {
             let side = if long { "Long" } else { "Short" };
             let _ = write!(ratio, "{side} {q}");
@@ -495,12 +608,37 @@ impl Builtin {
         } else if risk > 0.0 {
             let _ = write!(ratio, "R/R {:.2}", (t.price - e.price).abs() / risk);
         }
-        if !ratio.as_str().is_empty() {
-            out.text(
-                PointPx { x: xc, y: ye },
-                ratio.as_str(),
-                self.label(ctx, TextAlign::Center, Some(self.style.line)),
-            );
+        let font = ctx.font(self.style.font_size);
+        let at = PositionLabels {
+            plot: ctx.plot(),
+            x0,
+            x1,
+            entry: ye,
+            target: yt,
+            stop: ys,
+            line_height: ctx.line_height(font),
+            padding: ctx.px(crate::geom::Css(LABEL_PADDING)).0,
+            clear: ctx
+                .px(crate::geom::Css(
+                    crate::chart::HANDLE_CSS * 0.5 + HANDLE_GAP,
+                ))
+                .0,
+            widths: [0, 1, 2].map(|k: usize| ctx.text_width(labels[k].as_str(), font)),
+        }
+        .layout();
+        let colors = [
+            PROFIT.with_alpha(230),
+            LOSS.with_alpha(230),
+            self.style.line,
+        ];
+        for ((label, pos), color) in labels.iter().zip(at).zip(colors) {
+            if !label.as_str().is_empty() {
+                out.text(
+                    pos,
+                    label.as_str(),
+                    self.label(ctx, TextAlign::Center, Some(color)),
+                );
+            }
         }
     }
 
@@ -735,7 +873,7 @@ impl DrawingTool for Builtin {
                     align: TextAlign::Left,
                     bg: (self.style.fill.a > 0).then(|| LabelBg {
                         color: self.style.fill,
-                        padding: ctx.px(crate::geom::Css(3.0)),
+                        padding: ctx.px(crate::geom::Css(LABEL_PADDING)),
                     }),
                 };
                 out.text(p, &self.text, label);
@@ -954,6 +1092,131 @@ mod tests {
                 price: 95.0
             }
         );
+    }
+
+    /// Boxes of the labels of `l`, and its handles as squares.
+    fn boxes(l: &PositionLabels) -> ([RectPx; 3], [RectPx; 4]) {
+        let at = l.layout();
+        let h = l.line_height + 2.0 * l.padding;
+        let label = |k: usize| RectPx {
+            x: at[k].x - l.widths[k] * 0.5 - l.padding,
+            y: at[k].y - h * 0.5,
+            w: l.widths[k] + 2.0 * l.padding,
+            h,
+        };
+        let handle = |x: f32, y: f32| RectPx {
+            x: x - 4.5,
+            y: y - 4.5,
+            w: 9.0,
+            h: 9.0,
+        };
+        (
+            [label(0), label(1), label(2)],
+            [
+                handle(l.x0, l.entry),
+                handle(l.x0, l.target),
+                handle(l.x0, l.stop),
+                handle(l.x1, l.entry),
+            ],
+        )
+    }
+
+    fn overlap(a: &RectPx, b: &RectPx) -> bool {
+        const E: f32 = 0.01;
+        a.x + E < b.right() && b.x + E < a.right() && a.y + E < b.bottom() && b.y + E < a.bottom()
+    }
+
+    fn position_labels(width: f32, entry: f32, target: f32, stop: f32) -> PositionLabels {
+        PositionLabels {
+            plot: RectPx {
+                x: 0.0,
+                y: 0.0,
+                w: 600.0,
+                h: 400.0,
+            },
+            x0: 200.0,
+            x1: 200.0 + width,
+            entry,
+            target,
+            stop,
+            line_height: 16.0,
+            padding: 3.0,
+            clear: 6.0,
+            widths: [108.0, 106.0, 144.0],
+        }
+    }
+
+    #[test]
+    fn roomy_positions_have_their_labels_inside() {
+        let at = position_labels(200.0, 200.0, 100.0, 250.0).layout();
+        for (p, y) in at.iter().zip([110.0, 240.0, 200.0]) {
+            assert!((p.x - 300.0).abs() < 1e-4 && (p.y - y).abs() < 1e-4);
+        }
+    }
+
+    /// The labels cover neither each other nor a handle, whatever the
+    /// size, and stay in the plot (the ratio on the line of an entry at the
+    /// plot's edge is cut off like the line).
+    #[test]
+    fn position_labels_never_overlap() {
+        let mut checked = 0;
+        for width in [1.0, 30.0, 100.0, 125.0, 140.0, 160.0, 170.0, 300.0] {
+            for up in [-60.0, -20.0, 0.0, 4.0, 11.0, 18.0, 30.0, 33.0, 80.0] {
+                for down in [-60.0, -18.0, 0.0, 3.0, 11.0, 25.0, 32.0, 80.0] {
+                    for entry in [10.0, 40.0, 200.0, 360.0, 390.0] {
+                        let l = position_labels(width, entry, entry - up, entry + down);
+                        let seen = |y: &f32| (0.0..=400.0).contains(y);
+                        if ![l.target, l.stop].iter().all(seen) {
+                            continue;
+                        }
+                        checked += 1;
+                        let (labels, handles) = boxes(&l);
+                        let ctx = format!("{width} {entry} {up} {down}: {labels:?}");
+                        for (k, a) in labels.iter().enumerate() {
+                            let on_line = (a.y + a.h * 0.5 - entry).abs() < 0.01;
+                            assert!(on_line || a.y >= 0.0 && a.bottom() <= 400.0, "{ctx}");
+                            assert!(labels[k + 1..].iter().all(|b| !overlap(a, b)), "{ctx}");
+                            assert!(handles.iter().all(|b| !overlap(a, b)), "{ctx}");
+                        }
+                    }
+                }
+            }
+        }
+        assert!(checked > 1000, "{checked}");
+    }
+
+    /// Tall and narrow, with room for one label above and one below.
+    #[test]
+    fn tall_positions_spread_their_labels() {
+        for (target, stop) in [(30.0, 370.0), (40.0, 360.0), (10.0, 390.0), (30.0, 399.0)] {
+            for (target, stop) in [(target, stop), (stop, target)] {
+                let l = position_labels(114.0, 250.0, target, stop);
+                let (labels, handles) = boxes(&l);
+                for (k, a) in labels.iter().enumerate() {
+                    assert!(a.y >= 0.0 && a.bottom() <= 400.0, "{labels:?}");
+                    assert!(
+                        labels[k + 1..]
+                            .iter()
+                            .chain(&handles)
+                            .all(|b| !overlap(a, b)),
+                        "{labels:?}"
+                    );
+                }
+            }
+        }
+        // One label more than above: the ratio moves, the others stay.
+        let at = position_labels(114.0, 250.0, 30.0, 330.0).layout();
+        assert!(at[0].y < 30.0 && at[1].y > 330.0, "{at:?}");
+    }
+
+    #[test]
+    fn stacked_position_labels_stay_in_the_plot() {
+        let mut l = position_labels(30.0, 200.0, 180.0, 210.0);
+        l.x0 = 580.0;
+        l.x1 = 610.0;
+        for (p, w) in l.layout().iter().zip(l.widths) {
+            assert!(p.x + w * 0.5 + l.padding <= 600.0);
+        }
     }
 
     #[test]

@@ -628,6 +628,59 @@ pub fn positions_scene(chart: &mut Chart, start_time: Timestamp) -> Result<()> {
     Ok(())
 }
 
+/// Fills an empty, sized chart with candles and positions too small for their
+/// labels: narrow, flat, selected (handles) and at the plot's top and right
+/// edges. Shared by the golden tests of both backends.
+///
+/// ```
+/// use ferrochart_core::testing::compact_positions_scene;
+/// use ferrochart_core::{Chart, ChartOptions};
+///
+/// let mut chart = Chart::new(ChartOptions::default());
+/// compact_positions_scene(&mut chart, 1_704_067_200_000)?;
+/// assert_eq!(chart.drawings().ids().count(), 5);
+/// # Ok::<(), ferrochart_core::Error>(())
+/// ```
+///
+/// # Errors
+///
+/// None for a valid `start_time`.
+pub fn compact_positions_scene(chart: &mut Chart, start_time: Timestamp) -> Result<()> {
+    use crate::drawing::{Anchor, DrawingData, Param};
+    const HOUR: i64 = 3_600_000;
+    let pane = chart.main_pane();
+    let data = random_walk(17, 80, start_time, HOUR)?;
+    let lo = data.low.iter().copied().fold(f64::INFINITY, f64::min);
+    let hi = data.high.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let candles = chart.add_series(pane, SeriesKind::Candlestick, SeriesOptions::default())?;
+    chart.set_data(candles, SeriesData::Ohlc(data))?;
+    let at = |bar: i64, f: f64| Anchor {
+        time: start_time + bar * HOUR,
+        price: lo + (hi - lo) * f,
+    };
+    let mut selected = None;
+    for (kind, bars, [entry, target, stop], quantity) in [
+        ("long_position", (9, 20), [0.3, 0.42, 0.24], Some(0.914)),
+        ("short_position", (26, 46), [0.75, 0.7, 0.78], Some(0.915)),
+        ("long_position", (30, 33), [0.15, 0.4, 0.05], None),
+        ("long_position", (50, 60), [0.95, 1.05, 0.9], Some(1.5)),
+        ("short_position", (74, 79), [0.45, 0.3, 0.5], Some(2.0)),
+    ] {
+        let anchors = vec![at(bars.0, entry), at(bars.1, target), at(bars.1, stop)];
+        let mut d = DrawingData::new(kind, anchors);
+        if let Some(q) = quantity {
+            d.set("quantity", Param::Number(q));
+            d.set("currency", Param::Text("$".into()));
+        }
+        let id = chart.drawings().add(pane, &d)?;
+        selected = selected.or(Some(id));
+    }
+    chart.drawings().select(selected)?;
+    chart.time_scale().set_bar_spacing(8.5);
+    chart.time_scale().set_right_offset(2.0);
+    Ok(())
+}
+
 /// Fills an empty, sized chart with candles and every second-batch drawing
 /// tool: the three pitchforks, a Gann fan,
 /// Fibonacci time zones, XABCD, head and shoulders (selected: 7 handles),
