@@ -430,6 +430,11 @@ def widget_class() -> type:
                 self.send(reply, bufs)
             elif content.get("type") == "event":
                 payload = content.get("payload", {})
+                if content.get("name") == "price_line_drag" and payload.get("phase") == "dropped":
+                    # The chart here and the other views follow.
+                    line = self._chart._lines.get(payload.get("id"))
+                    if line is not None:
+                        line.apply_options(price=payload["price"])
                 # marker_hover sends None when the pointer leaves a marker.
                 self._chart._emit(content.get("name", ""), None if payload is None else _snake_payload(payload))
 

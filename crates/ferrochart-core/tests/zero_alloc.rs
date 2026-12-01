@@ -453,6 +453,70 @@ mod chart_hot_paths {
         assert_eq!(n, 0);
     }
 
+    /// Dragging a price line, with the events taken now and then (r27).
+    #[test]
+    fn price_line_drag_does_not_allocate() {
+        use ferrochart_core::geom::{Css, PointCss};
+        use ferrochart_core::interaction::{Button, InputEvent, Modifiers, PointerKind};
+
+        let (mut chart, id) = chart(10_000);
+        chart.build_frame(0.0, &MonoMeasurer);
+        let price = chart.coordinate_to_price(id, Css(150.0)).unwrap();
+        let line = chart
+            .create_price_line(
+                id,
+                ferrochart_core::chart::PriceLineOptions {
+                    price,
+                    title: "TP".into(),
+                    draggable: true,
+                    price_step: Some(0.01),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        chart.build_frame(0.0, &MonoMeasurer);
+        let mods = Modifiers::default();
+        let kind = PointerKind::Mouse;
+        chart.handle_input(InputEvent::PointerDown {
+            id: 0,
+            kind,
+            pos: PointCss { x: 60.0, y: 150.0 },
+            button: Button::Left,
+            mods,
+            time_ms: 0.0,
+        });
+        let drag = |chart: &mut ferrochart_core::Chart| {
+            for n in 0..100u8 {
+                chart.handle_input(InputEvent::PointerMove {
+                    id: 0,
+                    kind,
+                    pos: PointCss {
+                        x: 60.0,
+                        y: 120.0 + f32::from(n),
+                    },
+                    mods,
+                    time_ms: f64::from(n),
+                });
+                chart.build_frame(f64::from(n), &MonoMeasurer);
+                if n % 10 == 9 {
+                    chart.drain_events().for_each(drop);
+                }
+            }
+        };
+        drag(&mut chart);
+        let ((), n) = count_allocations(|| drag(&mut chart));
+        assert_eq!(n, 0);
+        chart.handle_input(InputEvent::PointerUp {
+            id: 0,
+            kind,
+            pos: PointCss { x: 60.0, y: 219.0 },
+            button: Button::Left,
+            mods,
+            time_ms: 200.0,
+        });
+        assert!(chart.price_line(line).unwrap().price < price);
+    }
+
     /// Every built-in drawing tool, one of them selected (handles), while
     /// panning, zooming and moving the crosshair.
     #[test]

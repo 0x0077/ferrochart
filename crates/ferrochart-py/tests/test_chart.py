@@ -150,6 +150,29 @@ def test_series_options_round_trip_and_unknown_names_fail():
     assert c.add_series("heikin_ashi").kind == "heikin_ashi"
 
 
+def test_draggable_price_lines_and_coordinates():
+    c = fc.Chart(width=600, height=300)
+    s = c.add_series("line")
+    d = fc.random_walk(1, 50, 0, 60_000)
+    assert s.price_to_coordinate(1.0) is None
+    s.set_data({"time": d["time"], "value": d["close"]})
+    c.to_png()
+    p = s.coordinate_to_price(100.0)
+    assert s.price_to_coordinate(p) == pytest.approx(100.0, abs=0.01)
+    line = s.create_price_line(p, draggable=True, price_step=0.5)
+    assert line.options["draggable"] is True and line.options["price_step"] == 0.5
+    line.apply_options(price_step=None)
+    assert line.options["price_step"] is None
+    with pytest.raises(ValueError):
+        line.apply_options(price_step=0.0)
+    got = []
+    c.on("price_line_drag", got.append)
+    fc._chart._dispatch(lambda: c, "price_line_drag",
+                        {"id": line._native.id, "phase": "dropped", "from": p, "price": p + 1})
+    assert got[0]["line"] is line and got[0]["id"] == line.id
+    line.remove()
+
+
 def test_price_lines_markers_and_scales():
     d = bars(50)
     c, s = chart_with(d)

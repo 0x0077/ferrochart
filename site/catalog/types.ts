@@ -1,5 +1,6 @@
 /** One chart example. `code` is what runs in the viewer (with `canvas`,
- * `side`, `FerroChart`, `FerroPlot`, `fetch` and `WebSocket` in scope) and,
+ * `side`, `FerroChart`, `FerroPlot`, `fetch`, `WebSocket` and the functions of
+ * `@ferrochart/core/trading` in scope) and,
  * with its prelude (`preludeOf`), what the integration panel shows. It
  * creates a FerroChart, a FerroPlot or both. */
 export interface Demo {

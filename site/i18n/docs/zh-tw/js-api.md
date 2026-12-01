@@ -1,4 +1,4 @@
-<!-- source: 29952e0395 -->
+<!-- source: 0cd717e16a -->
 # JavaScript API 概覽
 
 套件 `@ferrochart/core`。本頁說明如何載入模組，以及 API 各部分共同遵循的慣例。完整參考文件（所有類別、方法與型別）由套件的 TypeScript 宣告自動產生：[JavaScript API 參考](https://ferrochart.com/docs/api)。
@@ -38,7 +38,7 @@ const group = new SyncGroup();
 | [`FerroChart`](https://ferrochart.com/docs/api/FerroChart) | `FerroChart.create(canvas, options?)` | `<canvas>` 上的金融圖表：窗格、系列、刻度、十字游標、繪圖 |
 | [`Series`](https://ferrochart.com/docs/api/Series) | `chart.addSeries`、`addCandlestickSeries`、`addVolumeSeries`、`addTransformSeries`、訂單流的 `add*` | 一個資料系列 |
 | [`Indicator`](https://ferrochart.com/docs/api/Indicator) | `chart.addIndicator` | 一個指標及其輸出系列 |
-| [`PriceLine`](https://ferrochart.com/docs/api/PriceLine) | `series.createPriceLine` | 位於某個價格的水平線 |
+| [`PriceLine`](https://ferrochart.com/docs/api/PriceLine) | `series.createPriceLine` | 位於某個價格的水平線，可設為可拖曳 |
 | [`Drawings`](https://ferrochart.com/docs/api/Drawings) | `chart.drawings` | 圖表的繪圖與繪圖工具 |
 | [`SyncGroup`](https://ferrochart.com/docs/api/SyncGroup) | `new SyncGroup()` | 連結多個圖表的十字游標、可見範圍與繪圖 |
 | [`FerroPlot`](https://ferrochart.com/docs/api/FerroPlot) | `FerroPlot.create(canvas, options?)` | 通用的 x/y 圖（數值、類別、日期） |
@@ -56,7 +56,7 @@ K 棒以**邏輯索引**定址：初始資料的第一根 K 棒為 0，下一根
 
 ### 座標
 
-位置以距畫布左上角的 **CSS 像素**表示，與 DOM 事件相同。畫布尺寸由 CSS 決定；圖表會把後備儲存區設為 CSS 尺寸 × `devicePixelRatio`，並自行跟隨尺寸變化。
+位置以距畫布左上角的 **CSS 像素**表示，與 DOM 事件相同。畫布尺寸由 CSS 決定；圖表會把後備儲存區設為 CSS 尺寸 × `devicePixelRatio`，並自行跟隨尺寸變化。`series.priceToCoordinate(price)` 與 `series.coordinateToPrice(y)` 依最近一幀在價格與 y 之間轉換；在第一幀之前，或價格在刻度上沒有位置時，傳回 `null`。
 
 ### 顏色
 

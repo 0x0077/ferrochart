@@ -33,7 +33,7 @@ use crate::plugin::{
     AxisMode, CustomChange, CustomSeries, CustomStore, Indicator, IndicatorInput, IndicatorOutputs,
     LayerCtx, LayerPlugin, LayerPosition, OutputKind, Placement, SeriesCtx, SeriesTransform,
 };
-use crate::price_scale::{Normalize, PriceScale, ScaleSide};
+use crate::price_scale::{Normalize, PriceScale, PriceScaleMode, ScaleSide};
 use crate::series::{Op, Store, is_ohlc_kind, is_value_kind};
 use crate::sync::{SyncMessage, SyncState};
 use crate::text::{StackStr, TextMeasurer, text_width};
@@ -302,6 +302,26 @@ pub struct PriceLineOptions {
     pub axis_label_visible: bool,
     /// Text drawn above the line at the right edge of the plot; empty for none.
     pub title: String,
+    /// Whether the user can drag the line up and down (r27); reported with
+    /// [`ChartEvent::PriceLineDrag`].
+    pub draggable: bool,
+    /// Dragged prices are rounded to a multiple of this; finite and above 0.
+    /// `None` does not round.
+    pub price_step: Option<f64>,
+}
+
+impl PriceLineOptions {
+    fn validate(&self) -> Result<()> {
+        if !self.price.is_finite() {
+            return Err(Error::InvalidArgument("the price must be finite"));
+        }
+        if self.price_step.is_some_and(|s| !s.is_finite() || s <= 0.0) {
+            return Err(Error::InvalidArgument(
+                "the price step must be finite and above 0",
+            ));
+        }
+        Ok(())
+    }
 }
 
 impl Default for PriceLineOptions {
@@ -313,6 +333,8 @@ impl Default for PriceLineOptions {
             line_style: LineDash::Dashed,
             axis_label_visible: true,
             title: String::new(),
+            draggable: false,
+            price_step: None,
         }
     }
 }
@@ -678,10 +700,10 @@ fn check_series_options(o: &SeriesOptions) -> Result<()> {
 }
 
 #[derive(Clone, Debug)]
-struct PriceLineEntry {
-    id: PriceLineId,
-    series: SeriesId,
-    opts: PriceLineOptions,
+pub(crate) struct PriceLineEntry {
+    pub(crate) id: PriceLineId,
+    pub(crate) series: SeriesId,
+    pub(crate) opts: PriceLineOptions,
 }
 
 /// A label on the price axis (last values, price lines).
@@ -768,6 +790,8 @@ pub struct CrosshairPoint {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ClickTarget {
+    /// A draggable price line (r27).
+    PriceLine(PriceLineId),
     /// A drawing (its body or a handle).
     Drawing(DrawingId),
     /// Marker `index` of `series`, in the time order [`Chart::markers`]
@@ -867,6 +891,30 @@ pub enum ChartEvent {
     /// another one. Coalesced like `CrosshairMove`. Hosts show their own
     /// tooltip.
     MarkerHover(Option<MarkerHit>),
+    /// The user drags a price line (r27). A pending `Moving` is
+    /// replaced by the next one and dropped when the drag ends.
+    PriceLineDrag {
+        /// The line.
+        id: PriceLineId,
+        /// Moving, or how the drag ended.
+        phase: PriceLineDragPhase,
+        /// The price before the drag.
+        from: f64,
+        /// The price now; `from` if cancelled.
+        price: f64,
+    },
+}
+
+/// State of a drag in [`ChartEvent::PriceLineDrag`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PriceLineDragPhase {
+    /// The line follows the pointer; its options do not change yet.
+    Moving,
+    /// Released: the options hold the new price. A host that refuses it
+    /// sets `from` again with [`Chart::update_price_line`].
+    Dropped,
+    /// Escape, a cancelled pointer, or released at the old price.
+    Cancelled,
 }
 
 /// The marker under the pointer, in [`ChartEvent::MarkerHover`].
@@ -1067,7 +1115,7 @@ pub struct Chart {
     history_requested: Option<i64>,
     axis_width: f32,
     events: Vec<ChartEvent>,
-    price_lines: Vec<PriceLineEntry>,
+    pub(crate) price_lines: Vec<PriceLineEntry>,
     indicators: Vec<IndicatorEntry>,
     next_indicator: u32,
     /// Colors handed out to indicator outputs so far.
@@ -1774,6 +1822,7 @@ impl Chart {
             .retain(|e| e.id != id && e.opts.source != Some(id));
         self.price_lines
             .retain(|l| self.series.iter().any(|e| e.id == l.series));
+        self.end_orphan_line_drag();
         self.prune_bands();
         // The other series keep the time axis; without data it is reset.
         if self.series.iter().all(|e| e.store.is_empty()) {
@@ -2605,9 +2654,7 @@ impl Chart {
         if e.kind == SeriesKind::Volume {
             return Err(Error::InvalidArgument("volume series have no price lines"));
         }
-        if !opts.price.is_finite() {
-            return Err(Error::InvalidArgument("the price must be finite"));
-        }
+        opts.validate()?;
         let id = PriceLineId(self.next_price_line);
         self.next_price_line += 1;
         self.price_lines.push(PriceLineEntry { id, series, opts });
@@ -2637,9 +2684,7 @@ impl Chart {
     /// # Ok::<(), ferrochart_core::Error>(())
     /// ```
     pub fn update_price_line(&mut self, id: PriceLineId, opts: PriceLineOptions) -> Result<()> {
-        if !opts.price.is_finite() {
-            return Err(Error::InvalidArgument("the price must be finite"));
-        }
+        opts.validate()?;
         let line = self
             .price_lines
             .iter_mut()
@@ -2669,8 +2714,66 @@ impl Chart {
         if self.price_lines.len() == n {
             return Err(Error::UnknownId);
         }
+        self.end_orphan_line_drag();
         self.invalidation = self.invalidation.max(Invalidation::Data);
         Ok(())
+    }
+
+    /// y of `price` (in the units of `series`), CSS px from the chart's top
+    /// edge, in the last built layout; it may be outside the plot. `None`
+    /// for an unknown series, a volume series, before the first frame with
+    /// data, or if the price has no place on the scale (≤ 0 on a log scale).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use ferrochart_core::chart::SeriesOptions;
+    /// use ferrochart_core::frame::SeriesKind;
+    /// use ferrochart_core::{Chart, ChartOptions};
+    ///
+    /// let mut chart = Chart::new(ChartOptions::default());
+    /// let id = chart.add_series(chart.main_pane(), SeriesKind::Line, SeriesOptions::default())?;
+    /// // No data yet: prices have no place on the screen.
+    /// assert_eq!(chart.price_to_coordinate(id, 100.0), None);
+    /// # Ok::<(), ferrochart_core::Error>(())
+    /// ```
+    pub fn price_to_coordinate(&self, series: SeriesId, price: f64) -> Option<Css> {
+        let (norm, pane) = self.price_space(series)?;
+        let (top, h) = (f64::from(pane.plot.y), f64::from(pane.plot.h));
+        let d = norm.apply(price);
+        if pane.price_scale.mode() == PriceScaleMode::Logarithmic && d <= 0.0 {
+            return None;
+        }
+        let y = pane.price_scale.price_to_y(d, top, h);
+        let y = (y / f64::from(self.dpr)) as f32;
+        y.is_finite().then_some(Css(y))
+    }
+
+    /// Price (in the units of `series`) at `y`, CSS px from the chart's top
+    /// edge: the inverse of [`price_to_coordinate`](Self::price_to_coordinate).
+    ///
+    /// # Examples
+    ///
+    /// See [`price_to_coordinate`](Self::price_to_coordinate).
+    pub fn coordinate_to_price(&self, series: SeriesId, y: Css) -> Option<f64> {
+        let (norm, pane) = self.price_space(series)?;
+        let (top, h) = (f64::from(pane.plot.y), f64::from(pane.plot.h));
+        let y = f64::from(y.0) * f64::from(self.dpr);
+        let p = norm.invert(pane.price_scale.y_to_price(y, top, h));
+        p.is_finite().then_some(p)
+    }
+
+    /// The price map and pane of a price series that was laid out.
+    pub(crate) fn price_space(&self, series: SeriesId) -> Option<(Normalize, &Pane)> {
+        let e = self.series.iter().find(|e| e.id == series)?;
+        if e.kind == SeriesKind::Volume || self.time_index.is_empty() {
+            return None;
+        }
+        let pane = self.panes.get(self.pane_index(e.pane)?)?;
+        if !pane.has_content || pane.plot.h <= 0.0 {
+            return None;
+        }
+        Some((e.norm?, pane))
     }
 
     /// Attaches an indicator to `source`. Each output becomes a value
@@ -2919,6 +3022,7 @@ impl Chart {
         self.series.retain(|e| !entry.series.contains(&e.id));
         self.price_lines
             .retain(|l| self.series.iter().any(|e| e.id == l.series));
+        self.end_orphan_line_drag();
         self.prune_bands();
         if let Some(p) = entry.own_pane
             && self.panes.len() > 1
@@ -3793,7 +3897,7 @@ impl Chart {
 
     /// Reports a click at `p` in `pane`; `drawing` is the drawing
     /// pressed, if any.
-    pub(crate) fn emit_click(&mut self, pane: PaneId, p: PointPx, drawing: Option<DrawingId>) {
+    pub(crate) fn emit_click(&mut self, pane: PaneId, p: PointPx, pressed: Option<ClickTarget>) {
         let Some(pn) = self.pane_index(pane).and_then(|i| self.panes.get(i)) else {
             return;
         };
@@ -3803,9 +3907,11 @@ impl Chart {
             .price_scale
             .y_to_price(f64::from(p.y), f64::from(plot.y), f64::from(plot.h));
         let time = self.time_index.time_at(logical_index.round() as i64);
-        let target = drawing
-            .or_else(|| self.hit_drawing(pane, p).map(|(d, _)| d))
-            .map(ClickTarget::Drawing)
+        let target = pressed
+            .or_else(|| {
+                let (d, _) = self.hit_drawing(pane, p)?;
+                Some(ClickTarget::Drawing(d))
+            })
             .or_else(|| self.hit_marker(pane, p))
             .or_else(|| self.hit_series(pane, p).map(ClickTarget::Series));
         self.events.push(ChartEvent::Click {
@@ -3819,6 +3925,25 @@ impl Chart {
             price,
             target,
         });
+    }
+
+    /// The price `line` is drawn at: the dragged one while it is dragged.
+    pub(crate) fn shown_line_price(&self, line: &PriceLineEntry) -> f64 {
+        match self.input.drag {
+            Drag::PriceLine {
+                line: id, price, ..
+            } if id == line.id => price,
+            _ => line.opts.price,
+        }
+    }
+
+    /// Ends the drag of a price line that no longer exists.
+    fn end_orphan_line_drag(&mut self) {
+        if let Drag::PriceLine { line, .. } = self.input.drag
+            && self.price_line(line).is_none()
+        {
+            self.input.drag = Drag::Idle;
+        }
     }
 
     /// The marker of `pane` under `p` in the last frame.
@@ -4272,6 +4397,24 @@ impl Chart {
                 | ChartEvent::VisibleRangeChanged { .. }
                 | ChartEvent::Sync(_)
         );
+        if let ChartEvent::PriceLineDrag { phase, .. } = event {
+            // The end of a drag keeps its place after earlier events.
+            let moving = |e: &ChartEvent| {
+                matches!(
+                    e,
+                    ChartEvent::PriceLineDrag {
+                        phase: PriceLineDragPhase::Moving,
+                        ..
+                    }
+                )
+            };
+            if phase != PriceLineDragPhase::Moving {
+                self.events.retain(|e| !moving(e));
+            } else if let Some(e) = self.events.iter_mut().find(|e| moving(e)) {
+                *e = event;
+                return;
+            }
+        }
         let same_kind = |e: &ChartEvent| match (e, &event) {
             (ChartEvent::Sync(a), ChartEvent::Sync(b)) => {
                 core::mem::discriminant(a) == core::mem::discriminant(b)
@@ -5804,7 +5947,7 @@ impl Chart {
             };
             let color = line.opts.color.unwrap_or_else(|| self.style_of(e).up);
             let fmt = format(e);
-            let d = norm.apply(line.opts.price);
+            let d = norm.apply(self.shown_line_price(line));
             let y = self.panes[i].price_scale.price_to_y(d, top, height) as f32;
             if !inside(y) {
                 continue;

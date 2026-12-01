@@ -14,9 +14,18 @@ export const PRELUDE = `${IMPORT}
 const canvas = document.querySelector('canvas');
 ${DATA_NOTE}`;
 
+/** Functions of `@ferrochart/core/trading` examples may use. */
+const TRADING = ['createTradeTicket', 'createTradingLines', 'riskQuantity'];
+
 /** What the integration panel shows before `d.code`: the classes it uses,
  * and its canvases. */
 export function preludeOf(d: { code: string; side?: boolean; live?: boolean }): string {
+  const trading = TRADING.filter((n) => new RegExp(`\\b${n}\\b`).test(d.code));
+  const text = basePrelude(d);
+  return trading.length ? text.replace('\n', `\nimport { ${trading.join(', ')} } from '@ferrochart/core/trading';\n`) : text;
+}
+
+function basePrelude(d: { code: string; side?: boolean; live?: boolean }): string {
   const used = ['FerroChart', 'FerroPlot'].filter((n) => new RegExp(`\\b${n}\\b`).test(d.code));
   if (used.length === 1 && used[0] === 'FerroChart' && !d.side) return d.live ? PRELUDE.replace(DATA_NOTE, LIVE_NOTE) : PRELUDE;
   const canvases = d.side

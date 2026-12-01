@@ -1,6 +1,8 @@
 // Compile-only check of the published TypeScript types (`npx tsc -p .`).
 import init, { FerroChart, FerroPlot, Mark, Axis, Rule, Label, randomWalk, type MarkOptions, type MarkData, type MarkKind, type AxisOptions, type PlotHit, type Bar, type OhlcData, type TransformName, type TransformParams, type BandOptions, type Placement, type ClickEvent, type ClickTarget, type DrawingSyncOp, type ThemeObject, type ChartLook } from '../../crates/ferrochart-wasm/pkg/ferrochart_wasm.js';
 
+import { createTradeTicket, createTradingLines, riskQuantity, type OrderIntent } from '../../crates/ferrochart-wasm/pkg/trading.js';
+
 export async function example(canvas: HTMLCanvasElement): Promise<void> {
   await init();
   const chart = await FerroChart.create(canvas);
@@ -76,6 +78,17 @@ export async function m4(canvas: HTMLCanvasElement, other: HTMLCanvasElement): P
   const pl = candles.createPriceLine({ price: 100, title: names[0] });
   pl.applyOptions({ lineStyle: 'dotted' });
   candles.setMarkers([{ time: 0, position: 'belowBar', shape: 'arrowUp', text: 'buy' }]);
+  pl.applyOptions({ draggable: true, priceStep: 0.5 });
+  const y: number | null = candles.priceToCoordinate(100);
+  const price: number | null = candles.coordinateToPrice(y ?? 0);
+  chart.on('priceLineDrag', (e) => console.log(e.id === pl.id, e.phase === 'dropped', e.from, e.price, price));
+  const ticket = createTradeTicket(chart, candles, {
+    canvas, risk: 100, currency: '$', onPlaceOrder: async (i: OrderIntent) => console.log(i.side, i.quantity),
+  });
+  ticket.destroy();
+  const lines = createTradingLines(chart, candles, { onModify: async ({ price }) => price > 0 });
+  lines.set({ id: 'a', kind: 'stopLoss', price: 95, quantity: riskQuantity({ entry: 100, stop: 95, risk: 10, step: 0.1 }) });
+  lines.destroy();
   const drawing: DrawingData = { kind: 'trend_line', anchors: [{ time: 0, price: 1 }, { time: 60_000, price: 2 }] };
   const id: number = chart.drawings.add(drawing);
   chart.drawings.setStyle(id, { line: '#ff0' });

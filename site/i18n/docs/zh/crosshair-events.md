@@ -1,4 +1,4 @@
-<!-- source: bc2d94fef4 -->
+<!-- source: 6f9dab6c69 -->
 # 十字光标与事件
 
 图表通过事件告诉你它上面发生了什么：十字光标移动、点击、可见范围变化、画线被创建或编辑，等等。本章列出所有事件、它们的载荷和触发时机，并演示两个常见用法：跟随十字光标的图例，以及响应对标记和系列的点击。
@@ -76,6 +76,7 @@ chart.destroy();
 | `drawingSync` | `{}` | 图表有待取走的画线同步操作 |
 | `warning` | `ChartWarning` | 图表自行调整了某些内容 |
 | `markerHover` | `MarkerHoverEvent \| null` | 指针移到某个标记或“+k”徽标上，或从其上移开 |
+| `priceLineDrag` | `PriceLineDragEvent` | 用户拖动可拖动的价格线 |
 
 ### click
 
@@ -91,6 +92,7 @@ interface ClickEvent {
 }
 
 type ClickTarget =
+  | { type: 'priceLine'; id: number }
   | { type: 'drawing'; id: number }
   | { type: 'marker'; series: Series; index: number; id: number; marker: Marker }
   | { type: 'markerOverflow'; series: Series; first: number; count: number; id: number; bars: { from: number; to: number }; marker: Marker }
@@ -101,10 +103,11 @@ type ClickTarget =
 
 `target` 是指针下方的对象，按以下顺序检查：
 
-1. **画线**（其主体或某个控制点）：`{ type: 'drawing', id }`。按下画线也会选中它。
-2. **标记**：`{ type: 'marker', series, index, id, marker }`，其中 `index` 是在按时间排序的 `series.markers()` 中的位置，`id` 是自定义的标记 id（未设置时为 0），`marker` 是传入 `setMarkers` 的原始对象，包含自定义字段。折叠或聚合产生的“+k”徽标给出 `{ type: 'markerOverflow', series, first, count, id, bars, marker }`：`first` 是第一个隐藏标记在排序列表中的索引，`count` 是该侧隐藏标记的数量，`id`/`marker` 指向第一个隐藏标记，`bars: { from, to }` 是包含两端的逻辑 K 线范围。隐藏标记在排序列表中不一定连续。建议通过 `id`/`marker` 关联自有数据；参见[标记数据](markers.md#your-own-data-on-a-marker)和[聚合](markers.md#clustering-across-bars)。
-3. **系列**：当指针位于 K 线实体或影线上、距线条 4 CSS px 以内、在柱状图的柱内或在圆点上时，为 `{ type: 'series', series }`。系列重叠时，最后添加的那个胜出。
-4. 空白处为 `null`。
+1. **可拖动的价格线**：`{ type: 'priceLine', id }`，其中 `id` 是该 `PriceLine` 的 id。只有画线的控制点优先于它。不可拖动的价格线不会成为 target。
+2. **画线**（其主体或某个控制点）：`{ type: 'drawing', id }`。按下画线也会选中它。
+3. **标记**：`{ type: 'marker', series, index, id, marker }`，其中 `index` 是在按时间排序的 `series.markers()` 中的位置，`id` 是自定义的标记 id（未设置时为 0），`marker` 是传入 `setMarkers` 的原始对象，包含自定义字段。折叠或聚合产生的“+k”徽标给出 `{ type: 'markerOverflow', series, first, count, id, bars, marker }`：`first` 是第一个隐藏标记在排序列表中的索引，`count` 是该侧隐藏标记的数量，`id`/`marker` 指向第一个隐藏标记，`bars: { from, to }` 是包含两端的逻辑 K 线范围。隐藏标记在排序列表中不一定连续。建议通过 `id`/`marker` 关联自有数据；参见[标记数据](markers.md#your-own-data-on-a-marker)和[聚合](markers.md#clustering-across-bars)。
+4. **系列**：当指针位于 K 线实体或影线上、距线条 4 CSS px 以内、在柱状图的柱内或在圆点上时，为 `{ type: 'series', series }`。系列重叠时，最后添加的那个胜出。
+5. 空白处为 `null`。
 
 target 中的 `Series` 对象是指向已有系列的新句柄。请用 `id` 比较它们，不要用 `===`：
 
@@ -237,6 +240,19 @@ interface MarkerHoverEvent {
 ```
 
 指针离开标记时，载荷为 `null`。从一个标记直接移到另一个标记时，只发送新的那个。指针下方的标记在绘制帧时确定，因此该事件每帧最多发送一次；不考虑画线，入场动画播放期间也不会有标记被视为悬停。可用于在头像或徽标上显示提示框（见[标记与价格线](markers.md)）。
+
+### priceLineDrag
+
+```ts
+interface PriceLineDragEvent {
+  id: number;             // PriceLine.id
+  phase: 'moving' | 'dropped' | 'cancelled';
+  from: number;           // the price before the drag
+  price: number;          // the price now
+}
+```
+
+用户拖动以 `draggable: true` 创建的价格线时发送。`'moving'` 每帧最多一次，此时线的选项尚未改变。`'dropped'` 表示已松开，选项中是新价格；要拒绝它，请用 `applyOptions` 重新设置为 `from`。`'cancelled'`（按下 Escape、指针被取消，或在原价格处松开）保持原价格，`price` 等于 `from`。按下但没有移动该线时，发送的是 `click`。见[价格线](markers.md#price-lines)。
 
 ## 示例：跟随十字光标的图例
 

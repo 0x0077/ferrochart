@@ -1,4 +1,4 @@
-<!-- source: bc2d94fef4 -->
+<!-- source: 6f9dab6c69 -->
 # 크로스헤어와 이벤트
 
 차트는 자신에게 일어나는 일을 이벤트로 알려 줍니다. 크로스헤어 이동, 클릭,
@@ -102,6 +102,7 @@ chart.destroy();
 | `drawingSync` | `{}` | 차트에 가져가기를 기다리는 드로잉 동기화 작업이 있을 때 |
 | `warning` | `ChartWarning` | 차트가 스스로 무언가를 조정했을 때 |
 | `markerHover` | `MarkerHoverEvent \| null` | 포인터가 마커나 "+k" 배지 위로 올라갔거나 벗어났을 때 |
+| `priceLineDrag` | `PriceLineDragEvent` | 사용자가 드래그 가능한 가격선을 드래그할 때 |
 
 ### click
 
@@ -117,6 +118,7 @@ interface ClickEvent {
 }
 
 type ClickTarget =
+  | { type: 'priceLine'; id: number }
   | { type: 'drawing'; id: number }
   | { type: 'marker'; series: Series; index: number; id: number; marker: Marker }
   | { type: 'markerOverflow'; series: Series; first: number; count: number; id: number; bars: { from: number; to: number }; marker: Marker }
@@ -129,9 +131,12 @@ type ClickTarget =
 
 `target`은 포인터 아래에 있던 대상이며, 다음 순서로 확인합니다.
 
-1. **드로잉**(본체 또는 핸들): `{ type: 'drawing', id }`.
+1. **드래그 가능한 가격선**: `{ type: 'priceLine', id }`. `id`는 그 `PriceLine`의
+   id입니다. 드로잉의 핸들만 이보다 우선합니다. 드래그할 수 없는 선은 target이
+   되지 않습니다.
+2. **드로잉**(본체 또는 핸들): `{ type: 'drawing', id }`.
    드로잉을 누르면 그 드로잉이 선택되기도 합니다.
-2. **마커**: `{ type: 'marker', series, index, id, marker }`. `index`는 시간순으로
+3. **마커**: `{ type: 'marker', series, index, id, marker }`. `index`는 시간순으로
    정렬된 `series.markers()`에서의 위치이며, `id`는 사용자 마커 id(없으면 0)이고,
    `marker`는 사용자 정의 필드를 포함해 `setMarkers`에 전달한 원래 객체입니다.
    접기나 군집화로 생긴 "+k" 배지는 `{ type: 'markerOverflow', series, first,
@@ -141,10 +146,10 @@ type ClickTarget =
    숨겨진 마커는 정렬된 목록에서 연속되지 않을 수 있습니다. 사용자 데이터에는
    `id`/`marker`를 사용하세요. [마커 데이터](markers.md#your-own-data-on-a-marker)와
    [군집화](markers.md#clustering-across-bars)를 참고하세요.
-3. **시리즈**: 포인터가 캔들의 몸통이나 꼬리 위, 선에서 4 CSS px 이내,
+4. **시리즈**: 포인터가 캔들의 몸통이나 꼬리 위, 선에서 4 CSS px 이내,
    히스토그램 막대 안, 또는 점 위에 있을 때 `{ type: 'series', series }`.
    시리즈가 겹치면 마지막에 추가된 시리즈가 우선합니다.
-4. 빈 공간이면 `null`.
+5. 빈 공간이면 `null`.
 
 target에 담긴 `Series` 객체는 기존 시리즈를 가리키는 새 핸들입니다. `===`가 아니라
 `id`로 비교하세요.
@@ -305,6 +310,24 @@ interface MarkerHoverEvent {
 이벤트는 프레임당 최대 한 번 전송됩니다. 드로잉은 고려하지 않으며, 인트로
 애니메이션이 재생되는 동안에는 어떤 마커도 호버된 것으로 보지 않습니다. 아바타나
 배지 위의 툴팁에 사용하세요([마커](markers.md) 참고).
+
+### priceLineDrag
+
+```ts
+interface PriceLineDragEvent {
+  id: number;             // PriceLine.id
+  phase: 'moving' | 'dropped' | 'cancelled';
+  from: number;           // the price before the drag
+  price: number;          // the price now
+}
+```
+
+`draggable: true`로 만든 가격선을 사용자가 드래그하는 동안 전송됩니다. `'moving'`은
+프레임당 최대 한 번이며, 이때 선의 옵션은 아직 바뀌지 않습니다. `'dropped'`는 선을
+놓아 옵션에 새 가격이 들어갔다는 뜻이며, 거부하려면 `applyOptions`로 `from`을 다시
+설정합니다. `'cancelled'`(Escape, 포인터 취소, 또는 원래 가격에서 놓음)는 원래 가격을
+유지하며 `price`는 `from`과 같습니다. 눌렀지만 선을 움직이지 않으면 대신 `click`이
+전송됩니다. [가격선](markers.md#price-lines)을 참고하세요.
 
 ## 예제: 크로스헤어를 따라가는 범례
 

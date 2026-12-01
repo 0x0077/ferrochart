@@ -13,7 +13,7 @@ use std::ffi::{c_int, c_void};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use ferrochart_core::chart::{ChartEvent, ClickTarget, CrosshairPoint};
+use ferrochart_core::chart::{ChartEvent, ClickTarget, CrosshairPoint, PriceLineDragPhase};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
@@ -44,6 +44,7 @@ pub(crate) fn name(e: &ChartEvent) -> Option<&'static str> {
         ChartEvent::DrawingSelected(_) => "drawing_selected",
         ChartEvent::Sync(_) | ChartEvent::DrawingSync => return None,
         ChartEvent::MarkerHover(_) => "marker_hover",
+        ChartEvent::PriceLineDrag { .. } => "price_line_drag",
         _ => "warning",
     })
 }
@@ -72,6 +73,10 @@ fn point<'py>(py: Python<'py>, p: &CrosshairPoint) -> PyResult<Bound<'py, PyDict
 fn target(py: Python<'_>, t: ClickTarget) -> PyResult<Option<Bound<'_, PyDict>>> {
     let d = PyDict::new(py);
     match t {
+        ClickTarget::PriceLine(id) => {
+            d.set_item("type", "price_line")?;
+            d.set_item("id", id.0)?;
+        }
         ClickTarget::Drawing(id) => {
             d.set_item("type", "drawing")?;
             d.set_item("id", id.0)?;
@@ -151,6 +156,22 @@ pub(crate) fn payload<'py>(py: Python<'py>, e: &ChartEvent) -> PyResult<Bound<'p
         | ChartEvent::DrawingModified(id)
         | ChartEvent::DrawingRemoved(id) => d.set_item("id", id.0)?,
         ChartEvent::DrawingSelected(id) => d.set_item("id", id.map(|i| i.0))?,
+        ChartEvent::PriceLineDrag {
+            id,
+            phase,
+            from,
+            price,
+        } => {
+            d.set_item("id", id.0)?;
+            let phase = match phase {
+                PriceLineDragPhase::Moving => "moving",
+                PriceLineDragPhase::Dropped => "dropped",
+                PriceLineDragPhase::Cancelled => "cancelled",
+            };
+            d.set_item("phase", phase)?;
+            d.set_item("from", from)?;
+            d.set_item("price", price)?;
+        }
         other => d.set_item("kind", format!("{other:?}"))?,
     }
     Ok(d.into_any())

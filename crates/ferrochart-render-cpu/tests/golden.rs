@@ -20,7 +20,8 @@ use ferrochart_core::render::Renderer;
 use ferrochart_core::testing::{
     at_price_markers_scene, band_scene, bar_flags_scene, cjk_text_scene, clustered_markers_scene,
     drawings_scene, drawings2_scene, image_markers_scene, merged_axis_scene, percentage_scene,
-    points_scene, quote_card_scene, random_walk, series_kinds_scene, synced_scene, transform_scene,
+    points_scene, positions_scene, quote_card_scene, random_walk, series_kinds_scene, synced_scene,
+    transform_scene,
 };
 use ferrochart_core::theme::Theme;
 use ferrochart_core::{Chart, ChartOptions};
@@ -68,6 +69,8 @@ enum Density {
     Drawings,
     /// Candles with every second-batch drawing tool.
     Drawings2,
+    /// `positions_scene` (r27).
+    Positions,
     /// Candles and volume panes with a crosshair and range from a synced
     /// chart.
     Synced,
@@ -198,6 +201,15 @@ fn render(theme: Theme, density: Density) -> Pixmap {
         });
         chart.resize(SizeCss { w: W, h: H }, 1.0);
         drawings2_scene(&mut chart, START).unwrap();
+        return finish(chart);
+    }
+    if let Density::Positions = density {
+        let mut chart = Chart::new(ChartOptions {
+            theme,
+            ..ChartOptions::default()
+        });
+        chart.resize(SizeCss { w: W, h: H }, 1.0);
+        positions_scene(&mut chart, START).unwrap();
         return finish(chart);
     }
     if let Density::Revealed = density {
@@ -372,6 +384,7 @@ fn render(theme: Theme, density: Density) -> Pixmap {
         | Density::Merged
         | Density::Drawings
         | Density::Drawings2
+        | Density::Positions
         | Density::Synced
         | Density::Transform(_)
         | Density::Points
@@ -399,6 +412,7 @@ fn render(theme: Theme, density: Density) -> Pixmap {
         | Density::Merged
         | Density::Drawings
         | Density::Drawings2
+        | Density::Positions
         | Density::Synced
         | Density::Transform(_)
         | Density::Points
@@ -719,6 +733,16 @@ fn golden_light_drawings2() {
 #[test]
 fn golden_dark_drawings2() {
     check("dark_drawings2", Theme::dark(), Density::Drawings2);
+}
+
+#[test]
+fn golden_light_positions() {
+    check("light_positions", Theme::light(), Density::Positions);
+}
+
+#[test]
+fn golden_dark_positions() {
+    check("dark_positions", Theme::dark(), Density::Positions);
 }
 
 #[test]

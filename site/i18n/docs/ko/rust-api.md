@@ -1,4 +1,4 @@
-<!-- source: f3b74de278 -->
+<!-- source: f2ff59d1bb -->
 # Rust API
 
 API 문서는 rustdoc으로 생성됩니다. 로컬에서는 다음과 같이 확인합니다.
@@ -39,7 +39,8 @@ docs.rs에 게시된 문서:
   할당자로 이를 검증합니다.
 - **타입이 있는 좌표.** `Css`와 `Px`(그리고 이를 기반으로 한 점, 크기, 사각형
   타입)는 CSS 픽셀과 장치 픽셀을 구분합니다. 장치 픽셀 비율은 `Chart::resize`에
-  전달합니다.
+  전달합니다. `Chart::price_to_coordinate`와 `coordinate_to_price`는 시리즈의 가격과
+  `Css`를 서로 변환합니다.
 - **순수한 코어.** `ferrochart-core`는 표준 라이브러리 외의 의존성이 없습니다
   (허용되는 것은 `smallvec`뿐입니다). GPU, 창, 폰트, 시간, 비동기 라이브러리를
   쓰지 않으며 `unsafe`도 없습니다.

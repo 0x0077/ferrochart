@@ -1,4 +1,4 @@
-<!-- source: 610fb1bc72 -->
+<!-- source: a4d350349b -->
 # 標記與價格線
 
 標記是附加在 K 棒上、可附帶文字的小圖形，例如買賣訊號或新聞。標記也可以顯示圖片（錢包或帳戶頭像）或簡短的徽章（例如 `DB`），擁擠的 K 棒還可以把標記收合成「+k」徽章。價格線是位於固定價格的水平線，例如委託單、停損或目標價。兩者都隸屬於某個系列。每個系列還有一個最新值標籤與一條最新值線，可透過系列選項開啟或關閉。
@@ -253,6 +253,8 @@ const stop = candles.createPriceLine({ price: 98.5, color: '#ef5350', title: 'St
 | `lineStyle` | `'solid' \| 'dashed' \| 'dotted'` | `'dashed'` | 虛線樣式 |
 | `axisLabelVisible` | `boolean` | `true` | 在價格軸上顯示價格標籤 |
 | `title` | `string` | `''` | 在繪圖區右緣、線條上方的文字；空字串表示不顯示 |
+| `draggable` | `boolean` | `false` | 使用者可以上下拖曳該線（`priceLineDrag` 事件） |
+| `priceStep` | `number \| null` | `null` | 拖曳的價格會取整為它的倍數（大於 0）；`null` 表示不取整 |
 
 座標軸標籤使用系列的價格格式（其 `pricePrecision`）。價格軸上的標籤若會重疊，會被錯開。位於可見價格範圍之外的價格線不會繪製。
 
@@ -272,20 +274,41 @@ stop.remove();
 
 ### 範例：可拖曳的委託單線
 
-價格線本身不處理輸入。請將它與圖表的事件和座標轉換結合使用，或改用使用者可以拖曳的 `horizontal_line` 繪圖（參見[繪圖工具](drawings.md)）：
+設定 `draggable: true` 後，使用者可以上下拖曳價格線。`priceLineDrag` 事件會回報該線的 `id`、拖曳前的價格（`from`）、目前價格 `price` 與階段 `phase`：
+
+| `phase` | 意義 |
+|---|---|
+| `'moving'` | 線跟隨指標；其選項尚未改變 |
+| `'dropped'` | 已放開：選項中是新價格。若要拒絕，請重新設為 `from` |
+| `'cancelled'` | 按下 Escape、指標被取消，或在原價格處放開；保持原價格 |
 
 ```ts
-const id = chart.drawings.add({
-  kind: 'horizontal_line',
-  anchors: [{ time: Date.UTC(2024, 0, 1), price: 101.25 }],
-  style: { line: '#2962ff' },
+const order = candles.createPriceLine({
+  price: 101.25,
+  title: 'Sell limit',
+  draggable: true,
+  priceStep: 0.25,
 });
+const minPrice = 100; // your own rule
 
-chart.on('drawingModified', (e: ChartEventMap['drawingModified']) => {
-  if (e.id !== id) return;
-  const price = chart.drawings.get(id)?.anchors[0].price;
-  if (price !== undefined) console.log('order moved to', price);
+chart.on('priceLineDrag', (e: ChartEventMap['priceLineDrag']) => {
+  if (e.id !== order.id || e.phase !== 'dropped') return;
+  if (e.price < minPrice) order.applyOptions({ price: e.from }); // refused: put it back
+  else console.log('order moved to', e.price);
 });
+```
+
+若稍後才會得到回覆（例如來自伺服器），請使用 `createTradingLines`：在此之前它會阻擋再次拖曳（參見[圖表交易](drawings.md#chart-trading)）。
+
+在 Rust 中，設定 `PriceLineOptions` 的 `draggable` 與 `price_step`。事件為 `ChartEvent::PriceLineDrag { id, phase, from, price }`，其中 `phase` 是 `PriceLineDragPhase`（`Moving`、`Dropped`、`Cancelled`）；以 `Chart::update_price_line` 拒絕新價格。在 Python 中，選項為 `draggable` 與 `price_step`，事件為 `price_line_drag`，其 `line` 就是對應的 `PriceLine`：
+
+```python
+order = candles.create_price_line(101.25, title="Sell limit", draggable=True, price_step=0.25)
+
+@chart.on("price_line_drag")
+def dragged(e):
+    if e["phase"] == "dropped" and e["price"] < 100:
+        e["line"].apply_options(price=e["from"])   # refused: put it back
 ```
 
 ## 最新值標籤與線

@@ -1,4 +1,4 @@
-<!-- source: 29952e0395 -->
+<!-- source: 0cd717e16a -->
 # JavaScript APIの概要
 
 パッケージ`@ferrochart/core`。このページでは、モジュールの読み込みと、API全体に共通する規約を扱います。すべてのクラス、メソッド、型を網羅した完全なリファレンスは、パッケージのTypeScript宣言から生成されています：[JavaScript APIリファレンス](https://ferrochart.com/docs/api)。
@@ -38,7 +38,7 @@ const group = new SyncGroup();
 | [`FerroChart`](https://ferrochart.com/docs/api/FerroChart) | `FerroChart.create(canvas, options?)` | `<canvas>`上の金融チャート。ペイン、シリーズ、スケール、クロスヘア、描画 |
 | [`Series`](https://ferrochart.com/docs/api/Series) | `chart.addSeries`、`addCandlestickSeries`、`addVolumeSeries`、`addTransformSeries`、オーダーフローの`add*` | 1つのデータシリーズ |
 | [`Indicator`](https://ferrochart.com/docs/api/Indicator) | `chart.addIndicator` | インジケーターとその出力シリーズ |
-| [`PriceLine`](https://ferrochart.com/docs/api/PriceLine) | `series.createPriceLine` | ある価格の水平線 |
+| [`PriceLine`](https://ferrochart.com/docs/api/PriceLine) | `series.createPriceLine` | ある価格の水平線。ドラッグ可能にもできます |
 | [`Drawings`](https://ferrochart.com/docs/api/Drawings) | `chart.drawings` | チャートの描画と描画ツール |
 | [`SyncGroup`](https://ferrochart.com/docs/api/SyncGroup) | `new SyncGroup()` | 複数のチャートのクロスヘア、表示範囲、描画を連動させます |
 | [`FerroPlot`](https://ferrochart.com/docs/api/FerroPlot) | `FerroPlot.create(canvas, options?)` | 汎用のx/yプロット（数値、カテゴリー、日付） |
@@ -56,7 +56,7 @@ const group = new SyncGroup();
 
 ### 座標
 
-位置は、DOMイベントと同様に、canvasの左上隅からの **CSSピクセル**です。canvasのサイズはCSSで指定します。チャートはバッキングストアをCSSサイズ × `devicePixelRatio`に設定し、サイズの変化にも自動で追従します。
+位置は、DOMイベントと同様に、canvasの左上隅からの **CSSピクセル**です。canvasのサイズはCSSで指定します。チャートはバッキングストアをCSSサイズ × `devicePixelRatio`に設定し、サイズの変化にも自動で追従します。`series.priceToCoordinate(price)`と`series.coordinateToPrice(y)`は、直近のフレームに基づいて価格とyを相互に変換します。最初のフレームの前、または価格がスケール上に位置を持たない場合は`null`を返します。
 
 ### 色
 

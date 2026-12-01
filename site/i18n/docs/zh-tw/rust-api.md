@@ -1,4 +1,4 @@
-<!-- source: f3b74de278 -->
+<!-- source: f2ff59d1bb -->
 # Rust API
 
 API 文件由 rustdoc 產生。在本機執行：
@@ -30,5 +30,5 @@ cargo doc --workspace --exclude ferrochart-py --no-deps --open
 
 - **不會 panic。** 可能失敗的方法回傳 `Result`；以 id 查詢的方法回傳 `Result` 或 `Option`。
 - **熱路徑上不配置記憶體。** 平移、縮放、移動十字游標（`build_frame`）以及 `update_last` 在預熱之後完全不配置記憶體；測試以計數配置器（counting allocator）驗證這一點。
-- **帶型別的座標。** `Css` 與 `Px`（以及以它們為基礎的點、尺寸、矩形型別）將 CSS 像素與裝置像素區分開來；裝置像素比傳給 `Chart::resize`。
+- **帶型別的座標。** `Css` 與 `Px`（以及以它們為基礎的點、尺寸、矩形型別）將 CSS 像素與裝置像素區分開來；裝置像素比傳給 `Chart::resize`。`Chart::price_to_coordinate` 與 `coordinate_to_price` 在系列的價格與 `Css` 之間轉換。
 - **核心保持純粹。** `ferrochart-core` 除了標準函式庫之外沒有其他相依套件（唯一允許的是 `smallvec`）：不依賴 GPU、視窗、字型、時間或非同步函式庫，也不使用 `unsafe`。

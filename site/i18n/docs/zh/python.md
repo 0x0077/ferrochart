@@ -1,4 +1,4 @@
-<!-- source: 29436687cf -->
+<!-- source: 848988b7fd -->
 # Python
 
 `ferrochart` 包可以在 Python 中绘制图表，输出到原生窗口、Jupyter 或 PNG，使用 GPU（Metal、Vulkan、DirectX 12）渲染，并提供 CPU 回退。它接受 pandas 或 polars DataFrame，或由 NumPy 数组组成的 dict。
@@ -46,6 +46,9 @@ candles.append(new_bars)
 line = chart.add_series("line", color="#ff9800", line_width=2)
 candles.apply_options(down_color="#e91e63")
 candles.create_price_line(101.5, title="target", line_style="dashed")
+stop = candles.create_price_line(98.5, title="stop", draggable=True, price_step=0.25)
+y = candles.price_to_coordinate(98.5)      # CSS px from the top; None before the first frame
+price = candles.coordinate_to_price(200)   # and back
 candles.set_markers([{"time": t, "position": "below_bar", "shape": "arrow_up", "text": "buy"}])
 whale = chart.add_icon(avatar)       # a (height, width, 4) uint8 array; RGB works too
 candles.set_markers([{"time": t, "icon": whale, "size": 24, "border": "#2fbf71"},
@@ -66,6 +69,7 @@ renko.set_data(df)                   # OHLC bars in, Renko bricks drawn
 d = chart.drawings
 trend = d.add("trend_line", [(t0, 100.0), (t1, 120.0)], style={"line": "#e91e63", "line_width": 2})
 d.add("fib_retracement", [(t0, 90.0), (t1, 130.0)], params={"levels": [0, 0.382, 0.618, 1]})
+d.add("long_position", [(t0, 100.0), (t1, 106.0), (t1, 98.0)], params={"quantity": 250, "currency": "$"})
 d.start_tool("rectangle")            # the next clicks in the window draw one
 d.undo()
 
@@ -86,9 +90,9 @@ def clicked(e):
 chart.on("crosshair_move", lambda e: print(e["point"]))
 ```
 
-事件：`click`、`crosshair_move`、`visible_range_changed`、`need_more_history`、`drawing_created`、`drawing_modified`、`drawing_removed`、`drawing_selected`、`warning`、`marker_hover`（一个包含 `series`、`index`、`id`、`overflow`、`bars`、`x`、`y`、`size` 的 dict，指针离开标记时为 `None`）。图表显示期间，回调在主线程上运行。
+事件：`click`、`crosshair_move`、`visible_range_changed`、`need_more_history`、`drawing_created`、`drawing_modified`、`drawing_removed`、`drawing_selected`、`warning`、`marker_hover`（一个包含 `series`、`index`、`id`、`overflow`、`bars`、`x`、`y`、`size` 的 dict，指针离开标记时为 `None`）、`price_line_drag`（一个包含 `line`、`id`、`phase`、`from`、`price` 的 dict；见[价格线](markers.md#price-lines)）。图表显示期间，回调在主线程上运行。
 
-标记点击的 target 包含 `id`；`marker_overflow` target 还包含 `bars`，即包含两端的逻辑 K 线范围（原生窗口事件中为 `(from, to)` 元组）。对于徽标，`id` 标识第一个隐藏标记。原生 Python 事件不会返回原始标记字典；请将应用对象保存在以 `id` 为键的映射中。
+点击可拖动的价格线时，target 的类型为 `price_line`，并包含该线的 `id`。标记点击的 target 包含 `id`；`marker_overflow` target 还包含 `bars`，即包含两端的逻辑 K 线范围（原生窗口事件中为 `(from, to)` 元组）。对于徽标，`id` 标识第一个隐藏标记。原生 Python 事件不会返回原始标记字典；请将应用对象保存在以 `id` 为键的映射中。
 
 ## 中文、日文和韩文文字
 

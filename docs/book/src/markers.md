@@ -360,6 +360,8 @@ on a percentage or indexed price scale the line moves with the series (see
 | `lineStyle` | `'solid' \| 'dashed' \| 'dotted'` | `'dashed'` | Dash pattern |
 | `axisLabelVisible` | `boolean` | `true` | Label with the price on the price axis |
 | `title` | `string` | `''` | Text above the line at the right edge of the plot; empty for none |
+| `draggable` | `boolean` | `false` | The user can drag the line up and down (`priceLineDrag` event) |
+| `priceStep` | `number \| null` | `null` | Dragged prices are rounded to a multiple of this (greater than 0); `null` does not round |
 
 The axis label uses the series' price format (its `pricePrecision`). Labels on
 the price axis are moved apart when they would overlap. A price line that is
@@ -383,22 +385,50 @@ argument that is not an object, or an invalid option value.
 
 ### Example: a draggable order line
 
-Price lines do not handle input themselves. Combine one with the chart's
-events and coordinate conversion, or use a `horizontal_line` drawing, which
-the user can drag (see [Drawing tools](drawings.md)):
+With `draggable: true` the user can drag the line up and down. The
+`priceLineDrag` event reports the line's `id`, the price before the drag
+(`from`), the `price` now and the `phase`:
+
+| `phase` | Meaning |
+|---|---|
+| `'moving'` | The line follows the pointer; its options do not change yet |
+| `'dropped'` | Released: the options hold the new price. To refuse it, set `from` again |
+| `'cancelled'` | Escape, a cancelled pointer, or released at the old price; the old price stays |
 
 ```ts
-const id = chart.drawings.add({
-  kind: 'horizontal_line',
-  anchors: [{ time: Date.UTC(2024, 0, 1), price: 101.25 }],
-  style: { line: '#2962ff' },
+const order = candles.createPriceLine({
+  price: 101.25,
+  title: 'Sell limit',
+  draggable: true,
+  priceStep: 0.25,
 });
+const minPrice = 100; // your own rule
 
-chart.on('drawingModified', (e: ChartEventMap['drawingModified']) => {
-  if (e.id !== id) return;
-  const price = chart.drawings.get(id)?.anchors[0].price;
-  if (price !== undefined) console.log('order moved to', price);
+chart.on('priceLineDrag', (e: ChartEventMap['priceLineDrag']) => {
+  if (e.id !== order.id || e.phase !== 'dropped') return;
+  if (e.price < minPrice) order.applyOptions({ price: e.from }); // refused: put it back
+  else console.log('order moved to', e.price);
 });
+```
+
+When the answer comes later, for example from a server, use
+`createTradingLines`: it blocks further drags until then (see [Chart
+trading](drawings.md#chart-trading)).
+
+In Rust, set `draggable` and `price_step` in `PriceLineOptions`. The event is
+`ChartEvent::PriceLineDrag { id, phase, from, price }` with a
+`PriceLineDragPhase` (`Moving`, `Dropped`, `Cancelled`); refuse a drop with
+`Chart::update_price_line`. In Python, the options are `draggable` and
+`price_step` and the event is `price_line_drag`, whose `line` is the
+`PriceLine`:
+
+```python
+order = candles.create_price_line(101.25, title="Sell limit", draggable=True, price_step=0.25)
+
+@chart.on("price_line_drag")
+def dragged(e):
+    if e["phase"] == "dropped" and e["price"] < 100:
+        e["line"].apply_options(price=e["from"])   # refused: put it back
 ```
 
 ## Last value label and line

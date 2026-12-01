@@ -14,6 +14,9 @@ const WASM_VERSION = process.env.NEXT_PUBLIC_WASM_VERSION ?? '';
 const versioned = (file) => `/wasm/${file}${WASM_VERSION ? `?v=${WASM_VERSION}` : ''}`;
 const ENGINE_URL = versioned('ferrochart_wasm.js');
 const WASM_URL = versioned('ferrochart_wasm_bg.wasm');
+/** `@ferrochart/core/trading`, loaded for the examples that use it. */
+const TRADING_URL = versioned('trading.js');
+const TRADING = ['createTradeTicket', 'createTradingLines', 'riskQuantity'];
 
 let booted = null;
 
@@ -125,6 +128,9 @@ const MAIN_SHARE = 72;
 export async function run(demo, canvas, { onCreate } = {}) {
   prefetch(demo.code);
   const { FerroChart, FerroPlot } = await boot();
+  const trading = TRADING.some((n) => demo.code.includes(n))
+    ? await import(/* webpackIgnore: true */ /* turbopackIgnore: true */ TRADING_URL)
+    : {};
   const forced = forcedRenderer();
   const made = [];
   const gated = (Engine) => ({
@@ -159,12 +165,12 @@ export async function run(demo, canvas, { onCreate } = {}) {
     canvas.after(side);
   }
   const fn = new AsyncFunction(
-    'FerroChart', 'FerroPlot', 'canvas', 'side', 'fetch', 'WebSocket',
+    'FerroChart', 'FerroPlot', 'canvas', 'side', 'fetch', 'WebSocket', ...TRADING,
     // `stop` is the example's own (live feeds), not the global window.stop.
     `${demo.code}\nreturn typeof stop === 'function' && stop !== globalThis.stop ? stop : null;`,
   );
   try {
-    const stop = await fn(gated(FerroChart), gated(FerroPlot), canvas, side, apiFetch, ApiSocket);
+    const stop = await fn(gated(FerroChart), gated(FerroPlot), canvas, side, apiFetch, ApiSocket, ...TRADING.map((n) => trading[n]));
     // What the example made, by class (a variable named `chart` could also
     // be an element with that id).
     const chart = made.find((x) => x instanceof FerroChart) ?? null;

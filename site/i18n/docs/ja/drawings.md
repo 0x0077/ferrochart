@@ -1,4 +1,4 @@
-<!-- source: 58a84755b2 -->
+<!-- source: b0687d445d -->
 # 描画ツール
 
 描画オブジェクトとは、ユーザーまたはコードによってチャート上に配置されるオブジェクトです。トレンドライン、矩形、フィボナッチ系ツール、ポジション、パターン、テキストなどがあります。各描画オブジェクトはデータ空間（時刻と価格）にアンカーを持つため、チャートをパン、ズーム、リサイズしても足に固定されたままです。作成、選択、ドラッグ、削除、アンドゥ/リドゥはFerroChartが処理します。ページ側はツールを有効にし、必要に応じて描画イベントに反応するだけです。
@@ -31,7 +31,7 @@ drawings.undo();
 | `paneOf(id)` | 描画オブジェクトのペインid |
 | `setAnchors(id, anchors)` | アンカーを移動する |
 | `setStyle(id, style)` | スタイルの一部のキーを変更する |
-| `setParam(id, key, value)` | ツールのパラメーター（`text`、`levels`）を設定する |
+| `setParam(id, key, value)` | ツールのパラメーター（`text`、`levels`、`quantity`、`currency`）を設定する |
 | `select(id)` / `selected` | 選択 |
 | `setVisible(id, visible)` / `isVisible(id)` | 表示・非表示 |
 | `setLocked(id, locked)` / `isLocked(id)` | ドラッグに対するロック |
@@ -76,7 +76,7 @@ idを受け取るメソッドは、未知のidに対して例外をthrowしま�
 |---|---|---|
 | `price_range` | 2 | 網掛けした範囲に、最初のアンカーから2番目のアンカーまでの価格変化と変化率を表示 |
 | `date_range` | 2 | 網掛けした範囲に、足の本数と期間を表示 |
-| `long_position` | 3（2クリック） | エントリー（最初のアンカー）、利確目標（2番目）、損切り（3番目）。作成時、損切りはエントリーを中心に利確目標と対称な位置に置かれます。損益エリア、価格と変化率のラベル、リスクリワード比を表示 |
+| `long_position` | 3（2クリック） | エントリー（最初のアンカー）、利確目標（2番目）、損切り（3番目）。作成時、損切りはエントリーを中心に利確目標と対称な位置に置かれます。損益エリア、価格と変化率のラベル、リスクリワード比を表示。パラメーター`quantity`と`currency`（[チャートトレード](#chart-trading)を参照） |
 | `short_position` | 3（2クリック） | `long_position`と同様で、変化率は売りポジションとして計算 |
 
 **フィボナッチとギャン**
@@ -193,7 +193,7 @@ interface DrawingData {
 
 未知の種類、アンカーの過不足、有限でない価格、未知のペイン、無効なスタイル、無効なパラメーターの場合、`add`は例外をthrowし、何も追加しません。コードから追加した描画オブジェクトは選択されません。
 
-`get(id)`は、すべてのキーを含む保存形式を返します。`kind`、`anchors`、完全な`style`、そして種類のパラメーターを含む`params`（`text`と`callout`の`text`、フィボナッチ・リトレースメントとエクステンションの`levels`）です。これを`add`に渡すと描画オブジェクトをコピーできます。
+`get(id)`は、すべてのキーを含む保存形式を返します。`kind`、`anchors`、完全な`style`、そして種類のパラメーターを含む`params`（`text`と`callout`の`text`、フィボナッチ・リトレースメントとエクステンションの`levels`、設定されている場合はポジションの`quantity`と`currency`）です。これを`add`に渡すと描画オブジェクトをコピーできます。
 
 ```ts
 const copy = chart.drawings.get(id);
@@ -230,6 +230,8 @@ chart.drawings.setParam(fibId, 'levels', [0, 0.5, 1, 1.618]);
 |---|---|---|
 | `text` | `text`、`callout` | 文字列 |
 | `levels` | `fib_retracement`、`fib_extension` | 最大24個の有限の数値 |
+| `quantity` | `long_position`、`short_position` | 0より大きい有限の数値。デフォルトは未設定 |
+| `currency` | `long_position`、`short_position` | 8バイト以内（UTF-8）の文字列。金額の前に表示。デフォルトは空 |
 
 型が誤っている値は例外をthrowし、描画オブジェクトは変更されません。スタイルとパラメーターの変更は`drawingModified`を送り、アンドゥできます。
 
@@ -380,6 +382,122 @@ refresh();
 ```
 
 ボタンから実行したアンドゥとリドゥは、次のフレームの後に`drawingCreated`、`drawingModified`、`drawingRemoved`のいずれかを送り、それによってボタンの状態が更新されます。
+
+## チャートトレード
+
+買いポジションと売りポジションには数量を表示でき、オプションのモジュール`@ferrochart/core/trading`は注文チケットと注文ラインを提供します。これらのツールが通知するのは**意図**、つまりユーザーが何をしたいかだけです。ネットワークリクエストは一切送らず、口座や認証情報も保持しません。注文の送信、署名、リスクチェックはアプリケーションの役割です。
+
+### ポジションの数量
+
+`long_position`と`short_position`はパラメーター`quantity`と`currency`を受け付けます。数量を設定すると、利確目標と損切りのラベルには価格の代わりに変化率と損益（価格差 × 数量）が表示され、エントリーのラベルには売買方向、数量、リスクリワード比が表示されます。`currency`は金額の前に付ける通貨記号です。
+
+```ts
+const id = chart.drawings.add({
+  kind: 'long_position',
+  anchors: [
+    { time: Date.UTC(2024, 0, 10), price: 100 },  // entry
+    { time: Date.UTC(2024, 0, 20), price: 106 },  // target
+    { time: Date.UTC(2024, 0, 20), price: 98 },   // stop
+  ],
+  params: { quantity: 250, currency: '$' },
+});
+chart.drawings.setParam(id, 'quantity', 100);
+```
+
+`riskQuantity`は、`entry`から`stop`までで`risk`だけ損失が出る数量を求め、`step`（省略可）の倍数に切り捨てます。価格差がない、リスク額がない、または1`step`に満たない場合は0を返します。
+
+```ts
+import { riskQuantity } from '@ferrochart/core/trading';
+
+riskQuantity({ entry: 100, stop: 98, risk: 500, step: 0.1 }); // 250
+```
+
+### 注文チケット
+
+`createTradeTicket(chart, series, options)`は、選択中のポジションの横に、売買方向、数量、リスク額、注文ボタンを並べたバーを表示します。バーはcanvasの後に挿入されるため、canvasの親要素には位置指定（`position: relative`）をしてください。
+
+| オプション | 意味 |
+|---|---|
+| `canvas` | チャートのcanvas。必須 |
+| `onPlaceOrder(intent)` | ボタンが押されたときに呼ばれます。ボタンは返されたPromiseを待ち、拒否された場合はそのメッセージを表示します。必須 |
+| `risk` | 損切り時に失う金額。数量のないポジションの数量を決めます |
+| `currency` | 描画オブジェクトの金額の前に付ける記号。最大8バイト |
+| `priceStep` | 意図の価格をこの値の倍数に丸めます |
+| `quantityStep` | 数量はこの値の倍数になります |
+| `text` | バーの文言（翻訳用）：`long`、`short`、`quantity`、`risk`、`placeOrder`、`placing`、`failed` |
+
+リスクから数量を決めたポジションは、ユーザーが数量を入力するまで、エントリーと損切りの変更に合わせて数量が変わります。リスク額を入力すると、再びリスクから決まります。ポジションに数量があり、利確目標と損切りがエントリーの正しい側にあるとき、ボタンが有効になります。意図には`side`（`'buy'`または`'sell'`）、`entry`、`target`、`stop`、`quantity`、`drawing`（ポジションの描画オブジェクトのid）が含まれます。
+
+### 注文ライン
+
+`createTradingLines(chart, series, options?)`は、注文、保有ポジション、利確、損切りの[価格ライン](markers.md#price-lines)を管理します。`set(line)`はラインを追加するか、同じ`id`のラインを置き換えます。`get(id)`、`ids()`、`remove(id)`で読み取りと削除を行います。
+
+| フィールド | 意味 |
+|---|---|
+| `id` | 独自のid。文字列または数値 |
+| `kind` | `'order'`、`'position'`、`'takeProfit'`、`'stopLoss'`のいずれか |
+| `price` | 価格。有限でなければなりません |
+| `quantity` | デフォルトのタイトルに表示 |
+| `title` | 右端のテキスト。デフォルトは種類と数量 |
+| `color` | デフォルトは種類ごとの色 |
+| `draggable` | デフォルトは`true`、保有ポジションでは`false` |
+
+ユーザーがラインをドラッグして離すと、`onModify({ id, kind, from, price })`が呼ばれます。返されたPromiseが確定するまで、そのラインは再びドラッグできません。拒否されるか`false`が返ると、ラインは`from`に戻ります。拒否の理由は`onError(error, id)`に渡されます。その間に`set`または削除したラインは、その状態のまま保たれます。`onModify`がなければラインはドラッグできません。`priceStep`はドラッグした価格を丸めます。
+
+### 例：ポジションから注文まで
+
+`chart.destroy()`の前に、チケットとラインの`destroy()`を呼んでください。
+
+```ts
+import { FerroChart } from '@ferrochart/core';
+import { createTradeTicket, createTradingLines } from '@ferrochart/core/trading';
+
+const canvas = document.getElementById('chart') as HTMLCanvasElement;
+const chart = await FerroChart.create(canvas);
+const candles = chart.addCandlestickSeries();
+candles.setData(bars); // your OHLC columns
+
+// Your own code: your server checks, signs and sends the order.
+async function send(path: string, body: object): Promise<void> {
+  const r = await fetch(path, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  if (!r.ok) throw new Error(`refused: ${r.status}`);
+}
+
+const lines = createTradingLines(chart, candles, {
+  priceStep: 0.5,
+  onModify: ({ id, price }) => send('/orders/modify', { id, price }),
+  onError: (e, id) => console.warn(`${id} not changed`, e),
+});
+
+const ticket = createTradeTicket(chart, candles, {
+  canvas,
+  risk: 500,
+  currency: '$',
+  priceStep: 0.5,
+  quantityStep: 0.001,
+  async onPlaceOrder(intent) {
+    await send('/orders', intent);
+    const { entry, target, stop, quantity, drawing } = intent;
+    lines.set({ id: 'entry', kind: 'order', price: entry, quantity });
+    lines.set({ id: 'tp', kind: 'takeProfit', price: target, quantity });
+    lines.set({ id: 'sl', kind: 'stopLoss', price: stop, quantity });
+    chart.drawings.remove(drawing);
+  },
+});
+
+chart.drawings.startTool('long_position'); // two clicks: entry, then target
+
+// When the page removes the chart:
+function dispose() {
+  ticket.destroy();
+  lines.destroy();
+  chart.destroy();
+}
+```
 
 ## カスタムツール
 

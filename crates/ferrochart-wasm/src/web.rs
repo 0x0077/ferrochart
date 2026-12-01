@@ -10,7 +10,8 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::{Rc, Weak};
 
 use ferrochart_core::chart::{
-    ChartDataView, ChartEvent, ClickTarget, CrosshairPoint, SeriesData, WarningKind,
+    ChartDataView, ChartEvent, ClickTarget, CrosshairPoint, PriceLineDragPhase, SeriesData,
+    WarningKind,
 };
 use ferrochart_core::data::{BarUpdate, OhlcColumns, SeriesId, ValueColumns};
 use ferrochart_core::frame::{Frame, Invalidation, Reveal, SeriesKind};
@@ -78,6 +79,7 @@ impl Scene for ChartScene {
         "drawingSync",
         "warning",
         "markerHover",
+        "priceLineDrag",
     ];
 
     fn resize(&mut self, size: SizeCss, dpr: f32) {
@@ -362,12 +364,14 @@ export interface CrosshairPoint {
 }
 
 /**
- * What a click hit: a drawing, a marker or a series. For markers, `index` is
+ * What a click hit: a draggable price line, a drawing, a marker or a series. For markers, `index` is
  * the position in `series.markers()` (sorted by time), `id` the marker's `id`
  * (0 if none) and `marker` the very object passed to `setMarkers`, with any
  * fields of the page's own.
  */
 export type ClickTarget =
+  /** A draggable price line; `id` is its `PriceLine.id`. */
+  | { type: 'priceLine'; id: number }
   | { type: 'drawing'; id: number }
   | { type: 'marker'; series: Series; index: number; id: number; marker: Marker }
   /**
@@ -416,6 +420,22 @@ export interface ClickEvent {
   target: ClickTarget | null;
 }
 
+/**
+ * The user drags a price line (`draggable`). While `'moving'` its options do
+ * not change; `'dropped'` (released) means they hold the new price: to refuse
+ * it, set `from` again with `applyOptions`. `'cancelled'` (Escape, a
+ * cancelled pointer, or released at the old price) leaves the old one.
+ */
+export interface PriceLineDragEvent {
+  /** `PriceLine.id`. */
+  id: number;
+  phase: 'moving' | 'dropped' | 'cancelled';
+  /** The price before the drag. */
+  from: number;
+  /** The price now. */
+  price: number;
+}
+
 export interface ChartEventMap {
   click: ClickEvent;
   crosshairMove: { point: CrosshairPoint | null };
@@ -432,6 +452,7 @@ export interface ChartEventMap {
   warning: ChartWarning;
   /** The pointer moved onto a marker or "+k" badge, or off it (`null`). Drawings are not considered. */
   markerHover: MarkerHoverEvent | null;
+  priceLineDrag: PriceLineDragEvent;
 }
 
 /**
@@ -475,6 +496,7 @@ fn event_name(e: &ChartEvent) -> &'static str {
         ChartEvent::Sync(_) => "sync",
         ChartEvent::DrawingSync => "drawingSync",
         ChartEvent::MarkerHover(_) => "markerHover",
+        ChartEvent::PriceLineDrag { .. } => "priceLineDrag",
         _ => "warning",
     }
 }
@@ -523,6 +545,10 @@ fn click_target_js(
     let o = Object::new();
     let series = |s| JsValue::from(crate::api::series(shared, s));
     match t {
+        ClickTarget::PriceLine(l) => {
+            set(&o, "type", &"priceLine".into());
+            set(&o, "id", &JsValue::from_f64(f64::from(l.0)));
+        }
         ClickTarget::Drawing(d) => {
             set(&o, "type", &"drawing".into());
             set(&o, "id", &JsValue::from_f64(d.0 as f64));
@@ -619,6 +645,22 @@ fn event_js(
         ChartEvent::DrawingSelected(d) => set(&o, "id", &d.map_or(JsValue::NULL, id)),
         ChartEvent::Sync(m) => set(&o, "message", &crate::js::sync_message_js(*m)),
         ChartEvent::DrawingSync => {}
+        ChartEvent::PriceLineDrag {
+            id,
+            phase,
+            from,
+            price,
+        } => {
+            set(&o, "id", &JsValue::from_f64(f64::from(id.0)));
+            let phase = match phase {
+                PriceLineDragPhase::Moving => "moving",
+                PriceLineDragPhase::Dropped => "dropped",
+                PriceLineDragPhase::Cancelled => "cancelled",
+            };
+            set(&o, "phase", &phase.into());
+            set(&o, "from", &JsValue::from_f64(*from));
+            set(&o, "price", &JsValue::from_f64(*price));
+        }
         ChartEvent::MarkerHover(None) => return JsValue::NULL,
         ChartEvent::MarkerHover(Some(hit)) => {
             set(

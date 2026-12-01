@@ -1,4 +1,4 @@
-<!-- source: 29952e0395 -->
+<!-- source: 0cd717e16a -->
 # JavaScript API 개요
 
 패키지 `@ferrochart/core`. 이 페이지에서는 모듈을 로드하는 방법과 API 전반에
@@ -50,7 +50,7 @@ const group = new SyncGroup();
 | [`FerroChart`](https://ferrochart.com/docs/api/FerroChart) | `FerroChart.create(canvas, options?)` | `<canvas>` 위의 금융 차트: 패널, 시리즈, 축, 크로스헤어, 드로잉 |
 | [`Series`](https://ferrochart.com/docs/api/Series) | `chart.addSeries`, `addCandlestickSeries`, `addVolumeSeries`, `addTransformSeries`, 오더플로우 `add*` | 데이터 시리즈 하나 |
 | [`Indicator`](https://ferrochart.com/docs/api/Indicator) | `chart.addIndicator` | 지표와 그 출력 시리즈 |
-| [`PriceLine`](https://ferrochart.com/docs/api/PriceLine) | `series.createPriceLine` | 특정 가격의 수평선 |
+| [`PriceLine`](https://ferrochart.com/docs/api/PriceLine) | `series.createPriceLine` | 특정 가격의 수평선, 드래그 가능하게 설정할 수 있음 |
 | [`Drawings`](https://ferrochart.com/docs/api/Drawings) | `chart.drawings` | 차트의 드로잉과 드로잉 도구 |
 | [`SyncGroup`](https://ferrochart.com/docs/api/SyncGroup) | `new SyncGroup()` | 여러 차트의 크로스헤어, 표시 범위, 드로잉을 연결 |
 | [`FerroPlot`](https://ferrochart.com/docs/api/FerroPlot) | `FerroPlot.create(canvas, options?)` | 범용 x/y 플롯(숫자, 카테고리, 날짜) |
@@ -78,7 +78,9 @@ const group = new SyncGroup();
 
 위치는 DOM 이벤트와 마찬가지로 캔버스 왼쪽 위 모서리로부터의 **CSS 픽셀**입니다.
 캔버스 크기는 CSS로 정하며, 차트는 백킹 스토어를 CSS 크기 × `devicePixelRatio`로
-설정하고 크기 변화를 스스로 따라갑니다.
+설정하고 크기 변화를 스스로 따라갑니다. `series.priceToCoordinate(price)`와
+`series.coordinateToPrice(y)`는 최근 프레임을 기준으로 가격과 y를 서로 변환하며,
+첫 프레임 전이거나 가격이 스케일에 위치를 갖지 않으면 `null`을 반환합니다.
 
 ### 색상
 

@@ -232,13 +232,15 @@ pub(crate) fn series_options_py<'py>(
     Ok(d)
 }
 
-const PRICE_LINE_KEYS: [&str; 6] = [
+const PRICE_LINE_KEYS: [&str; 8] = [
     "price",
     "color",
     "line_width",
     "line_style",
     "axis_label_visible",
     "title",
+    "draggable",
+    "price_step",
 ];
 
 pub(crate) fn price_line_options(
@@ -268,6 +270,14 @@ pub(crate) fn price_line_options(
     if let Some(t) = opt_str(d, "title")? {
         o.title = t;
     }
+    if let Some(b) = opt_bool(d, "draggable")? {
+        o.draggable = b;
+    }
+    if d.get_item("price_step")?.is_some_and(|v| v.is_none()) {
+        o.price_step = None;
+    } else if let Some(s) = opt_f64(d, "price_step")? {
+        o.price_step = Some(s);
+    }
     Ok(o)
 }
 
@@ -282,6 +292,8 @@ pub(crate) fn price_line_options_py<'py>(
     d.set_item("line_style", params::line_dash_name(o.line_style))?;
     d.set_item("axis_label_visible", o.axis_label_visible)?;
     d.set_item("title", &o.title)?;
+    d.set_item("draggable", o.draggable)?;
+    d.set_item("price_step", o.price_step)?;
     Ok(d)
 }
 

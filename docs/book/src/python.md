@@ -53,6 +53,9 @@ Options and parameters are keyword arguments; unknown names raise
 line = chart.add_series("line", color="#ff9800", line_width=2)
 candles.apply_options(down_color="#e91e63")
 candles.create_price_line(101.5, title="target", line_style="dashed")
+stop = candles.create_price_line(98.5, title="stop", draggable=True, price_step=0.25)
+y = candles.price_to_coordinate(98.5)      # CSS px from the top; None before the first frame
+price = candles.coordinate_to_price(200)   # and back
 candles.set_markers([{"time": t, "position": "below_bar", "shape": "arrow_up", "text": "buy"}])
 whale = chart.add_icon(avatar)       # a (height, width, 4) uint8 array; RGB works too
 candles.set_markers([{"time": t, "icon": whale, "size": 24, "border": "#2fbf71"},
@@ -73,6 +76,7 @@ renko.set_data(df)                   # OHLC bars in, Renko bricks drawn
 d = chart.drawings
 trend = d.add("trend_line", [(t0, 100.0), (t1, 120.0)], style={"line": "#e91e63", "line_width": 2})
 d.add("fib_retracement", [(t0, 90.0), (t1, 130.0)], params={"levels": [0, 0.382, 0.618, 1]})
+d.add("long_position", [(t0, 100.0), (t1, 106.0), (t1, 98.0)], params={"quantity": 250, "currency": "$"})
 d.start_tool("rectangle")            # the next clicks in the window draw one
 d.undo()
 
@@ -104,10 +108,13 @@ chart.on("crosshair_move", lambda e: print(e["point"]))
 Events: `click`, `crosshair_move`, `visible_range_changed`,
 `need_more_history`, `drawing_created`, `drawing_modified`, `drawing_removed`,
 `drawing_selected`, `warning`, `marker_hover` (a dict with `series`, `index`,
-`id`, `overflow`, `bars`, `x`, `y`, `size`, or `None` when the pointer leaves the marker). Callbacks run on the main thread while the
+`id`, `overflow`, `bars`, `x`, `y`, `size`, or `None` when the pointer leaves the marker),
+`price_line_drag` (a dict with `line`, `id`, `phase`, `from`, `price`; see
+[Price lines](markers.md#price-lines)). Callbacks run on the main thread while the
 chart is shown.
 
-A marker click target includes `id`; a `marker_overflow` target also has
+A click on a draggable price line has a target of type `price_line` with the
+line's `id`. A marker click target includes `id`; a `marker_overflow` target also has
 `bars`, the inclusive logical bar range (a `(from, to)` tuple in native
 window events). For a badge, `id` identifies the first hidden marker. Native Python events do not
 return the original marker dictionary; keep your application objects in a

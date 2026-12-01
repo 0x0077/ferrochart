@@ -1,4 +1,4 @@
-<!-- source: 58a84755b2 -->
+<!-- source: b0687d445d -->
 # 드로잉 도구
 
 드로잉은 사용자나 코드가 차트 위에 배치하는 객체입니다. 추세선, 사각형, 피보나치
@@ -37,7 +37,7 @@ drawings.undo();
 | `paneOf(id)` | 드로잉이 있는 패널의 id |
 | `setAnchors(id, anchors)` | 앵커 이동 |
 | `setStyle(id, style)` | 일부 스타일 키 변경 |
-| `setParam(id, key, value)` | 도구 매개변수(`text`, `levels`) 설정 |
+| `setParam(id, key, value)` | 도구 매개변수(`text`, `levels`, `quantity`, `currency`) 설정 |
 | `select(id)` / `selected` | 선택 |
 | `setVisible(id, visible)` / `isVisible(id)` | 표시 또는 숨기기 |
 | `setLocked(id, locked)` / `isLocked(id)` | 드래그 잠금 |
@@ -84,7 +84,7 @@ id를 받는 메서드는 알 수 없는 id에 대해 예외를 발생시킵니�
 |---|---|---|
 | `price_range` | 2 | 첫 번째 앵커에서 두 번째 앵커까지의 가격 변화와 변화율을 표시하는 음영 범위 |
 | `date_range` | 2 | 봉 개수와 기간을 표시하는 음영 범위 |
-| `long_position` | 3(클릭 2번) | 진입(첫 번째 앵커), 목표(두 번째), 손절(세 번째). 생성 시 손절은 진입가를 기준으로 목표와 대칭으로 놓임. 수익·손실 영역, 가격과 퍼센트가 있는 레이블, 손익비 |
+| `long_position` | 3(클릭 2번) | 진입(첫 번째 앵커), 목표(두 번째), 손절(세 번째). 생성 시 손절은 진입가를 기준으로 목표와 대칭으로 놓임. 수익·손실 영역, 가격과 퍼센트가 있는 레이블, 손익비. 매개변수 `quantity`와 `currency`([차트 트레이딩](#chart-trading) 참고) |
 | `short_position` | 3(클릭 2번) | `long_position`과 같으며, 퍼센트는 매도 포지션 기준 |
 
 **피보나치와 갠**
@@ -234,7 +234,8 @@ interface DrawingData {
 
 `get(id)`는 모든 키를 포함한 저장 형식을 반환합니다. `kind`, `anchors`, 전체
 `style`, 그리고 종류별 매개변수가 담긴 `params`(`text`와 `callout`은 `text`,
-피보나치 되돌림과 확장은 `levels`)입니다. 이를 `add`에 전달하면 드로잉을 복사할 수
+피보나치 되돌림과 확장은 `levels`, 포지션은 설정된 경우 `quantity`와
+`currency`)입니다. 이를 `add`에 전달하면 드로잉을 복사할 수
 있습니다.
 
 ```ts
@@ -275,6 +276,8 @@ chart.drawings.setParam(fibId, 'levels', [0, 0.5, 1, 1.618]);
 |---|---|---|
 | `text` | `text`, `callout` | 문자열 |
 | `levels` | `fib_retracement`, `fib_extension` | 최대 24개의 유한한 수 |
+| `quantity` | `long_position`, `short_position` | 0보다 큰 유한한 수, 기본적으로 설정되지 않음 |
+| `currency` | `long_position`, `short_position` | 8바이트 이하(UTF-8)의 문자열, 금액 앞에 표시, 기본값은 빈 문자열 |
 
 타입이 잘못된 값은 예외를 발생시키며 드로잉은 바뀌지 않습니다. 스타일과 매개변수
 변경은 `drawingModified`를 전송하며 실행 취소할 수 있습니다.
@@ -437,6 +440,143 @@ refresh();
 
 버튼으로 실행한 실행 취소와 다시 실행은 다음 프레임 뒤에 `drawingCreated`,
 `drawingModified` 또는 `drawingRemoved`를 전송하므로, 그때 버튼이 갱신됩니다.
+
+## 차트 트레이딩
+
+매수·매도 포지션에는 수량을 표시할 수 있으며, 선택 모듈인
+`@ferrochart/core/trading`은 주문 티켓과 주문선을 제공합니다. 이 도구들은
+**의도**, 즉 사용자가 하려는 일만 알려 줍니다. 네트워크 요청을 보내지 않으며
+계좌나 자격 증명을 보관하지 않습니다. 주문 전송, 서명, 위험 검사는
+애플리케이션이 담당합니다.
+
+### 포지션 수량
+
+`long_position`과 `short_position`은 매개변수 `quantity`와 `currency`를 받습니다.
+수량을 설정하면 목표와 손절 레이블에 가격 대신 퍼센트와 손익(가격 차이 × 수량)이
+표시되고, 진입 레이블에는 방향, 수량, 손익비가 표시됩니다. `currency`는 금액 앞에
+붙는 통화 기호입니다.
+
+```ts
+const id = chart.drawings.add({
+  kind: 'long_position',
+  anchors: [
+    { time: Date.UTC(2024, 0, 10), price: 100 },  // entry
+    { time: Date.UTC(2024, 0, 20), price: 106 },  // target
+    { time: Date.UTC(2024, 0, 20), price: 98 },   // stop
+  ],
+  params: { quantity: 250, currency: '$' },
+});
+chart.drawings.setParam(id, 'quantity', 100);
+```
+
+`riskQuantity`는 `entry`에서 `stop`까지 갈 때 `risk`만큼 손실이 나는 수량을 구해
+`step`(선택)의 배수로 내림합니다. 가격 차이가 없거나, 위험 금액이 없거나, 한
+`step`에 못 미치면 0을 반환합니다.
+
+```ts
+import { riskQuantity } from '@ferrochart/core/trading';
+
+riskQuantity({ entry: 100, stop: 98, risk: 500, step: 0.1 }); // 250
+```
+
+### 주문 티켓
+
+`createTradeTicket(chart, series, options)`은 선택된 포지션 옆에 방향, 수량, 위험
+금액, 주문 버튼이 있는 바를 표시합니다. 바는 캔버스 뒤에 삽입되므로 캔버스의 부모
+요소에 위치를 지정해야 합니다(`position: relative`).
+
+| 옵션 | 의미 |
+|---|---|
+| `canvas` | 차트의 캔버스, 필수 |
+| `onPlaceOrder(intent)` | 버튼을 누르면 호출됨. 버튼은 반환된 Promise를 기다리고, 거부되면 그 메시지를 표시. 필수 |
+| `risk` | 손절 시 잃는 금액, 수량이 없는 포지션의 수량을 정함 |
+| `currency` | 드로잉의 금액 앞에 표시되는 기호, 최대 8바이트 |
+| `priceStep` | 의도의 가격을 이 값의 배수로 반올림 |
+| `quantityStep` | 수량은 이 값의 배수 |
+| `text` | 바의 문구(번역용): `long`, `short`, `quantity`, `risk`, `placeOrder`, `placing`, `failed` |
+
+위험 금액으로 정한 수량은 사용자가 수량을 입력할 때까지 진입가와 손절가를 따라
+바뀝니다. 위험 금액을 입력하면 다시 위험 금액으로 정해집니다. 포지션에 수량이 있고
+목표와 손절이 진입가의 올바른 쪽에 있을 때 버튼이 활성화됩니다. 의도에는
+`side`(`'buy'` 또는 `'sell'`), `entry`, `target`, `stop`, `quantity`, 그리고 포지션
+드로잉의 id인 `drawing`이 담깁니다.
+
+### 주문선
+
+`createTradingLines(chart, series, options?)`는 주문, 보유 포지션, 익절, 손절의
+[가격선](markers.md#price-lines)을 관리합니다. `set(line)`은 선을 추가하거나 `id`가
+같은 선을 교체하며, `get(id)`, `ids()`, `remove(id)`로 읽고 제거합니다.
+
+| 필드 | 의미 |
+|---|---|
+| `id` | 사용자 id, 문자열 또는 숫자 |
+| `kind` | `'order'`, `'position'`, `'takeProfit'`, `'stopLoss'` 중 하나 |
+| `price` | 가격, 유한해야 함 |
+| `quantity` | 기본 제목에 표시 |
+| `title` | 오른쪽 끝의 텍스트, 기본값은 종류와 수량 |
+| `color` | 기본값은 종류별 색상 |
+| `draggable` | 기본값 `true`, 보유 포지션은 `false` |
+
+사용자가 선을 끌어다 놓으면 `onModify({ id, kind, from, price })`가 호출됩니다.
+반환된 Promise가 완료될 때까지 그 선은 다시 드래그할 수 없습니다. 거부되거나
+`false`를 반환하면 선은 `from`으로 돌아가며, 거부 사유는 `onError(error, id)`로
+전달됩니다. 그사이에 `set`하거나 제거한 선은 그 상태를 유지합니다. `onModify`가
+없으면 선을 드래그할 수 없습니다. `priceStep`은 드래그한 가격을 반올림합니다.
+
+### 예제: 포지션에서 주문까지
+
+`chart.destroy()`를 호출하기 전에 티켓과 선의 `destroy()`를 호출하세요.
+
+```ts
+import { FerroChart } from '@ferrochart/core';
+import { createTradeTicket, createTradingLines } from '@ferrochart/core/trading';
+
+const canvas = document.getElementById('chart') as HTMLCanvasElement;
+const chart = await FerroChart.create(canvas);
+const candles = chart.addCandlestickSeries();
+candles.setData(bars); // your OHLC columns
+
+// Your own code: your server checks, signs and sends the order.
+async function send(path: string, body: object): Promise<void> {
+  const r = await fetch(path, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  if (!r.ok) throw new Error(`refused: ${r.status}`);
+}
+
+const lines = createTradingLines(chart, candles, {
+  priceStep: 0.5,
+  onModify: ({ id, price }) => send('/orders/modify', { id, price }),
+  onError: (e, id) => console.warn(`${id} not changed`, e),
+});
+
+const ticket = createTradeTicket(chart, candles, {
+  canvas,
+  risk: 500,
+  currency: '$',
+  priceStep: 0.5,
+  quantityStep: 0.001,
+  async onPlaceOrder(intent) {
+    await send('/orders', intent);
+    const { entry, target, stop, quantity, drawing } = intent;
+    lines.set({ id: 'entry', kind: 'order', price: entry, quantity });
+    lines.set({ id: 'tp', kind: 'takeProfit', price: target, quantity });
+    lines.set({ id: 'sl', kind: 'stopLoss', price: stop, quantity });
+    chart.drawings.remove(drawing);
+  },
+});
+
+chart.drawings.startTool('long_position'); // two clicks: entry, then target
+
+// When the page removes the chart:
+function dispose() {
+  ticket.destroy();
+  lines.destroy();
+  chart.destroy();
+}
+```
 
 ## 커스텀 도구
 

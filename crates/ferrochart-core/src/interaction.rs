@@ -29,14 +29,15 @@
 
 use smallvec::SmallVec;
 
-use crate::chart::{Chart, HANDLE_CSS};
-use crate::data::{DrawingId, PaneId};
+use crate::chart::{Chart, ChartEvent, ClickTarget, HANDLE_CSS, PriceLineDragPhase};
+use crate::data::{DrawingId, PaneId, PriceLineId};
 use crate::drawing::{
     Anchor, AnchorCount, FREEHAND_STEP_CSS, HitPart, index_of_time, time_of_index,
 };
 use crate::frame::Invalidation;
 use crate::geom::{Css, PointCss, PointPx, Px};
 use crate::pane::{MIN_PANE_CSS, SEPARATOR_HIT_CSS, SEPARATOR_PX, split_stretch};
+use crate::price_scale::PriceScaleMode;
 
 /// Mouse button.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -373,6 +374,19 @@ impl VelocityTracker {
     }
 }
 
+/// The multiple of `step` nearest to `v`. Steps like 0.1 divide by 10
+/// instead of multiplying, so that 3 steps are 0.3 rather than
+/// 0.30000000000000004.
+fn round_to_step(v: f64, step: f64) -> f64 {
+    let n = (v / step).round();
+    let inv = (1.0 / step).round();
+    if inv >= 2.0 && (inv * step - 1.0).abs() < 1e-9 {
+        n / inv
+    } else {
+        n * step
+    }
+}
+
 /// Interaction state.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) enum Drag {
@@ -429,6 +443,18 @@ pub(crate) enum Drag {
         start: PointPx,
         pane: PaneId,
     },
+    /// Dragging price line `line` (r27). `offset`: from the pointer to the
+    /// line at the press; `price`: where it is drawn; `moved`: the pointer
+    /// passed the drag threshold.
+    PriceLine {
+        id: u64,
+        line: PriceLineId,
+        start: PointPx,
+        offset: f32,
+        price: f64,
+        moved: bool,
+        pane: PaneId,
+    },
 }
 
 impl Drag {
@@ -439,7 +465,8 @@ impl Drag {
             | Self::Panning { pane, .. }
             | Self::Pinching { pane, .. }
             | Self::ScalingPrice { pane, .. }
-            | Self::EditingDrawing { pane, .. } => Some(pane),
+            | Self::EditingDrawing { pane, .. }
+            | Self::PriceLine { pane, .. } => Some(pane),
             Self::ResizingPanes { upper, .. } => Some(upper),
             Self::Idle | Self::ScalingTime { .. } | Self::TouchCrosshair { .. } => None,
         }
@@ -518,7 +545,13 @@ impl Chart {
                 if self.drawings.armed.is_some() || self.drawings.creating.is_some() {
                     return CursorIcon::Crosshair;
                 }
-                match self.hit_drawing(pane, p) {
+                let hit = self.hit_drawing(pane, p);
+                if !matches!(hit, Some((_, HitPart::Handle(_))))
+                    && self.hit_price_line(pane, p).is_some()
+                {
+                    return CursorIcon::NsResize;
+                }
+                match hit {
                     Some((_, HitPart::Handle(_))) => CursorIcon::Move,
                     Some((_, HitPart::Body)) => CursorIcon::Pointer,
                     None => CursorIcon::Crosshair,
@@ -735,7 +768,22 @@ impl Chart {
             }
             return take(CursorIcon::Crosshair);
         }
-        let Some((drawing, part)) = self.hit_drawing(pane, p) else {
+        let hit = self.hit_drawing(pane, p);
+        if !matches!(hit, Some((_, HitPart::Handle(_))))
+            && let Some((line, price, y)) = self.hit_price_line(pane, p)
+        {
+            self.input.drag = Drag::PriceLine {
+                id,
+                line,
+                start: p,
+                offset: y - p.y,
+                price,
+                moved: false,
+                pane,
+            };
+            return take(CursorIcon::NsResize);
+        }
+        let Some((drawing, part)) = hit else {
             let _ = self.drawings.select(None);
             return None;
         };
@@ -754,6 +802,120 @@ impl Chart {
             pane,
         };
         take(CursorIcon::Move)
+    }
+
+    /// The draggable price line of `pane` under `p`: its id, price and y.
+    /// The nearest one, the later created one when they are equally near.
+    fn hit_price_line(&self, pane: PaneId, p: PointPx) -> Option<(PriceLineId, f64, f32)> {
+        let css = if self.input.touch {
+            TOUCH_HIT_CSS
+        } else {
+            crate::drawing::HIT_CSS
+        };
+        let mut best: Option<(PriceLineId, f64, f32)> = None;
+        for l in self.price_lines.iter().filter(|l| l.opts.draggable) {
+            let Some((norm, pn)) = self.price_space(l.series).filter(|(_, pn)| pn.id == pane)
+            else {
+                continue;
+            };
+            let (top, h) = (f64::from(pn.plot.y), f64::from(pn.plot.h));
+            let price = l.opts.price;
+            let y = pn.price_scale.price_to_y(norm.apply(price), top, h) as f32;
+            // Only where it is drawn (a press near the edge included).
+            let near = (y - p.y).abs() <= css * self.dpr && y >= pn.plot.y && y < pn.plot.bottom();
+            if near && best.is_none_or(|(_, _, b)| (y - p.y).abs() <= (b - p.y).abs()) {
+                best = Some((l.id, price, y));
+            }
+        }
+        best
+    }
+
+    /// Moves the dragged price line to follow the pointer.
+    fn drag_price_line(&mut self, p: PointPx) {
+        let Drag::PriceLine {
+            id,
+            line,
+            start,
+            offset,
+            price,
+            moved,
+            pane,
+        } = self.input.drag
+        else {
+            return;
+        };
+        if !moved && (p.x - start.x).hypot(p.y - start.y) <= self.drag_threshold() {
+            return;
+        }
+        let Some(entry) = self.price_lines.iter().find(|l| l.id == line) else {
+            return;
+        };
+        let (from, step) = (entry.opts.price, entry.opts.price_step);
+        let Some((norm, pn)) = self.price_space(entry.series) else {
+            return;
+        };
+        let (top, h) = (f64::from(pn.plot.y), f64::from(pn.plot.h));
+        let y = f64::from((p.y + offset).clamp(pn.plot.y, (pn.plot.bottom() - 1.0).max(pn.plot.y)));
+        let mut to = norm.invert(pn.price_scale.y_to_price(y, top, h));
+        if let Some(step) = step {
+            to = round_to_step(to, step);
+        }
+        let log = pn.price_scale.mode() == PriceScaleMode::Logarithmic;
+        if !to.is_finite() || (log && to <= 0.0) {
+            to = price;
+        }
+        self.input.drag = Drag::PriceLine {
+            id,
+            line,
+            start,
+            offset,
+            price: to,
+            moved: true,
+            pane,
+        };
+        if to.to_bits() != price.to_bits() {
+            self.invalidation = self.invalidation.max(Invalidation::Data);
+            self.push_event(ChartEvent::PriceLineDrag {
+                id: line,
+                phase: PriceLineDragPhase::Moving,
+                from,
+                price: to,
+            });
+        }
+    }
+
+    /// Ends the drag of a price line: `keep` takes the new price, otherwise
+    /// it goes back. Nothing is reported for a press that did not move.
+    fn end_price_line(&mut self, keep: bool) {
+        let Drag::PriceLine {
+            line, price, moved, ..
+        } = self.input.drag
+        else {
+            return;
+        };
+        self.input.drag = Drag::Idle;
+        if !moved {
+            return;
+        }
+        self.invalidation = self.invalidation.max(Invalidation::Data);
+        let Some(e) = self.price_lines.iter_mut().find(|l| l.id == line) else {
+            return;
+        };
+        let from = e.opts.price;
+        let dropped = keep && price.to_bits() != from.to_bits();
+        if dropped {
+            e.opts.price = price;
+        }
+        self.push_event(ChartEvent::PriceLineDrag {
+            id: line,
+            phase: if dropped {
+                PriceLineDragPhase::Dropped
+            } else {
+                PriceLineDragPhase::Cancelled
+            },
+            from,
+            price: if dropped { price } else { from },
+        });
     }
 
     /// Moves the dragged drawing (or its handle) to follow the pointer: the
@@ -967,6 +1129,7 @@ impl Chart {
             return done;
         }
         match self.input.drag {
+            Drag::PriceLine { id: d, .. } if d == id => self.end_price_line(false),
             Drag::EditingDrawing { id: d, drawing, .. } if d == id => {
                 self.input.drag = Drag::Idle;
                 let before = core::mem::take(&mut self.drawings.edit_before);
@@ -1007,14 +1170,14 @@ impl Chart {
     }
 
     /// Whether a touch gesture the page must not take over is running (the
-    /// long-press crosshair, a two-finger pinch): a web host keeps the page
+    /// long-press crosshair, a two-finger pinch, dragging a price line): a web host keeps the page
     /// from scrolling meanwhile (`touchScroll`). A finger's pan is not
     /// one: with `touch-action: pan-y` the browser locks the direction when
     /// the swipe starts, so a vertical swipe stays the page's.
     pub fn captures_touch(&self) -> bool {
         matches!(
             self.input.drag,
-            Drag::TouchCrosshair { .. } | Drag::Pinching { .. }
+            Drag::TouchCrosshair { .. } | Drag::Pinching { .. } | Drag::PriceLine { .. }
         )
     }
 
@@ -1200,6 +1363,13 @@ impl Chart {
                         self.set_pointer(in_plot.then_some(p));
                         consumed(CursorIcon::Move)
                     }
+                    Drag::PriceLine { id: d, .. } if d == id => {
+                        self.drag_price_line(p);
+                        self.set_pointer(
+                            in_plot.then_some(p).filter(|_| kind != PointerKind::Touch),
+                        );
+                        consumed(CursorIcon::NsResize)
+                    }
                     Drag::Idle => {
                         self.set_pointer(in_plot.then_some(p));
                         InputResult {
@@ -1326,6 +1496,20 @@ impl Chart {
                     }
                     return consumed(CursorIcon::Crosshair);
                 }
+                if let Drag::PriceLine { id: d, line, .. } = drag {
+                    if d != id {
+                        return InputResult::default();
+                    }
+                    self.drag_price_line(p);
+                    if let Drag::PriceLine {
+                        moved: false, pane, ..
+                    } = self.input.drag
+                    {
+                        self.emit_click(pane, p, Some(ClickTarget::PriceLine(line)));
+                    }
+                    self.end_price_line(true);
+                    return consumed(self.hover_cursor(p));
+                }
                 if let Drag::EditingDrawing {
                     id: d,
                     drawing,
@@ -1342,7 +1526,7 @@ impl Chart {
                     self.drawings.moved(drawing, before);
                     // A press on a drawing that did not move it is a click.
                     if (p.x - start.x).hypot(p.y - start.y) <= self.drag_threshold() {
-                        self.emit_click(pane, p, Some(drawing));
+                        self.emit_click(pane, p, Some(ClickTarget::Drawing(drawing)));
                     }
                     return consumed(self.hover_cursor(p));
                 }
@@ -1544,6 +1728,10 @@ impl Chart {
             }
             Key::Escape if self.drawings.armed.is_some() => {
                 self.drawings.cancel_tool();
+                return done(true);
+            }
+            Key::Escape if matches!(self.input.drag, Drag::PriceLine { .. }) => {
+                self.end_price_line(false);
                 return done(true);
             }
             Key::Enter => return done(self.drawings.finish_open()),

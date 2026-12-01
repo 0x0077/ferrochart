@@ -99,9 +99,9 @@
     "Order book": "Order book",
     "Trades": "Trades",
     "Liquidity events": "Liquidity events",
+    "Trade review": "Trade review",
     "Order execution": "Order execution",
     "Costs & slippage": "Costs & slippage",
-    "Trade review": "Trade review",
     "Derivatives": "Derivatives",
     "Positioning": "Positioning",
     "Liquidations": "Liquidations",
@@ -455,6 +455,10 @@
     "depth": {
       "title": "Depth chart beside the candles",
       "about": "The order book as a depth chart beside one-minute candles: cumulative bid size (green) below the mid and ask size (red) above, as horizontal bars in a FerroPlot that shares the chart's price axis through `attachSidePlot`. Pan or zoom the candles and the depth follows."
+    },
+    "chart-trading": {
+      "title": "Chart trading",
+      "about": "Trade from the chart, as a paper simulation. Select a long or short position, set the amount at risk and the quantity follows from the distance to the stop; Place order hands the page an intent with side, entry, target, stop and quantity. The placed position then has price lines, and dragging TP or SL asks the page first: a refused change puts the line back. The engine connects to no exchange and sends nothing."
     },
     "parentprogress": {
       "title": "Parent order progress",

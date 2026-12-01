@@ -15,6 +15,69 @@ export const execution: Category = {
   accent: '#9b8cff',
   demos: [
     {
+      id: 'chart-trading',
+      title: 'Chart trading',
+      group: 'Trade review',
+      code: `${create()}
+${bars({ interval: '15m', count: 600 })}
+const candles = chart.addCandlestickSeries();
+candles.setData(bars);
+const n = bars.time.length, entry = bars.close[n - 1];
+chart.setVisibleLogicalRange(n - 110, n + 40);
+// Room below the bars for the stop and the order bar.
+chart.applyPriceScaleOptions({ margins: { top: 0.12, bottom: 0.32 } });
+
+// Paper trading: the order "fills" in this page and goes nowhere else. A real
+// page sends the intent to its own server here.
+const note = document.createElement('div');
+note.style.cssText = 'position:absolute;left:14px;top:12px;font:500 12px system-ui;color:#8b93a7;pointer-events:none';
+const say = (text) => { note.textContent = \`Paper trading, no exchange connected. \${text}\`; };
+say('Drag the position, then Place order.');
+canvas.after(note);
+
+// The lines of what was placed; drag TP or SL to change it.
+let position = null;
+const lines = createTradingLines(chart, candles, {
+  priceStep: 0.5,
+  async onModify({ kind, price }) {
+    await new Promise((r) => setTimeout(r, 300)); // the server's answer
+    const above = price > position.entry;
+    if ((kind === 'takeProfit') !== (above === (position.side === 'buy'))) throw new Error('refused: wrong side of the entry');
+    say(\`\${kind === 'takeProfit' ? 'Take profit' : 'Stop'} moved to \${price}.\`);
+  },
+  onError: (e) => say(\`Change \${e.message}; the line went back.\`),
+});
+
+// A long position to start with; users draw theirs with
+// chart.drawings.startTool('long_position' or 'short_position').
+const until = bars.time[n - 1] + 25 * 15 * 60_000;
+chart.drawings.select(chart.drawings.add({ kind: 'long_position', anchors: [
+  { time: bars.time[n - 1], price: entry },
+  { time: until, price: entry * 1.02 },
+  { time: until, price: entry * 0.99 },
+] }));
+
+// The bar beside the selected position: quantity from the amount at risk.
+const ticket = createTradeTicket(chart, candles, {
+  canvas, risk: 500, currency: '$', priceStep: 0.5, quantityStep: 0.001,
+  async onPlaceOrder(intent) {
+    await new Promise((r) => setTimeout(r, 400));
+    position = intent;
+    const { entry, target, stop, quantity, side } = intent;
+    lines.set({ id: 'position', kind: 'position', price: entry, quantity, title: \`\${side === 'buy' ? 'Long' : 'Short'} \${quantity}\` });
+    lines.set({ id: 'tp', kind: 'takeProfit', price: target, quantity });
+    lines.set({ id: 'sl', kind: 'stopLoss', price: stop, quantity });
+    chart.drawings.remove(intent.drawing);
+    say('Filled. Drag TP or SL.');
+  },
+});
+
+// The page calls this before it destroys the chart.
+const stop = () => { ticket.destroy(); lines.destroy(); };`,
+      about: 'Trade from the chart, as a paper simulation. Select a long or short position, set the amount at risk and the quantity follows from the distance to the stop; Place order hands the page an intent with side, entry, target, stop and quantity. The placed position then has price lines, and dragging TP or SL asks the page first: a refused change puts the line back. The engine connects to no exchange and sends nothing.',
+      api: ['createTradeTicket', 'createTradingLines', 'priceLineDrag', "drawings.add('long_position')"],
+    },
+    {
       id: 'parentprogress',
       title: 'Parent order progress',
       group: 'Order execution',

@@ -578,6 +578,56 @@ pub fn drawings_scene(chart: &mut Chart, start_time: Timestamp) -> Result<()> {
     Ok(())
 }
 
+/// Fills an empty, sized chart with candles and positions that show their
+/// quantity, profit and loss (r27). Shared by the golden tests of both
+/// backends.
+///
+/// ```
+/// use ferrochart_core::testing::positions_scene;
+/// use ferrochart_core::{Chart, ChartOptions};
+///
+/// let mut chart = Chart::new(ChartOptions::default());
+/// positions_scene(&mut chart, 1_704_067_200_000)?;
+/// assert_eq!(chart.drawings().ids().count(), 3);
+/// # Ok::<(), ferrochart_core::Error>(())
+/// ```
+///
+/// # Errors
+///
+/// None for a valid `start_time`.
+pub fn positions_scene(chart: &mut Chart, start_time: Timestamp) -> Result<()> {
+    use crate::drawing::{Anchor, DrawingData, Param};
+    const HOUR: i64 = 3_600_000;
+    let pane = chart.main_pane();
+    let data = random_walk(17, 80, start_time, HOUR)?;
+    let lo = data.low.iter().copied().fold(f64::INFINITY, f64::min);
+    let hi = data.high.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let candles = chart.add_series(pane, SeriesKind::Candlestick, SeriesOptions::default())?;
+    chart.set_data(candles, SeriesData::Ohlc(data))?;
+    let at = |bar: i64, f: f64| Anchor {
+        time: start_time + bar * HOUR,
+        price: lo + (hi - lo) * f,
+    };
+    let long = vec![at(5, 0.4), at(25, 0.8), at(25, 0.2)];
+    let short = vec![at(32, 0.6), at(52, 0.1), at(52, 0.8)];
+    let plain = vec![at(58, 0.5), at(76, 0.85), at(76, 0.3)];
+    for (kind, anchors, quantity, currency) in [
+        ("long_position", long, Some(0.82), "$"),
+        ("short_position", short, Some(1500.0), ""),
+        ("long_position", plain, None, ""),
+    ] {
+        let mut d = DrawingData::new(kind, anchors);
+        if let Some(q) = quantity {
+            d.set("quantity", Param::Number(q));
+            d.set("currency", Param::Text(currency.into()));
+        }
+        chart.drawings().add(pane, &d)?;
+    }
+    chart.time_scale().set_bar_spacing(8.5);
+    chart.time_scale().set_right_offset(2.0);
+    Ok(())
+}
+
 /// Fills an empty, sized chart with candles and every second-batch drawing
 /// tool: the three pitchforks, a Gann fan,
 /// Fibonacci time zones, XABCD, head and shoulders (selected: 7 handles),
@@ -1519,6 +1569,7 @@ pub fn quote_card_scene(
             line_style: LineDash::Dashed,
             axis_label_visible: true,
             title: String::new(),
+            ..PriceLineOptions::default()
         },
     )?;
     chart.fit_content();

@@ -38,7 +38,8 @@ drawing tools) is described in [Plugins](plugins.md).
   this with a counting allocator.
 - **Typed coordinates.** `Css` and `Px` (and the point, size and rect types built
   on them) keep CSS and device pixels apart; the device pixel ratio is passed to
-  `Chart::resize`.
+  `Chart::resize`. `Chart::price_to_coordinate` and `coordinate_to_price` convert
+  between a series' prices and `Css`.
 - **Core is pure.** `ferrochart-core` has no dependencies outside the standard
   library (`smallvec` is the only one allowed): no GPU, window, font, time or async
   libraries, and no `unsafe`.

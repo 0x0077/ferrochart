@@ -7,6 +7,28 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+Chart trading: size a position by risk, place it from the chart and drag its
+lines. The engine reports what the user wants; sending orders stays with the
+application.
+
+### Added
+
+- **Draggable price lines.** `PriceLineOptions.draggable` and `price_step`;
+  `ChartEvent::PriceLineDrag` (moving, dropped, cancelled; `priceLineDrag` in
+  JavaScript, `price_line_drag` in Python) and `ClickTarget::PriceLine`.
+- **Price coordinates.** `Chart::price_to_coordinate` and
+  `coordinate_to_price` (`Series` methods in JavaScript and Python).
+- **Position quantity.** The long and short position drawings take the
+  parameters `quantity` and `currency` and show the size, the profit and the
+  loss.
+- **`@ferrochart/core/trading`.** An optional JavaScript module:
+  `createTradeTicket`, `createTradingLines` and `riskQuantity`.
+
+### Changed
+
+- `PriceLineOptions` has two new fields: Rust struct literals without
+  `..Default::default()` need them.
+
 ## [0.6.0] - 2026-11-24
 
 Charts in app style: hidden axes and grid, padding, interaction switches,

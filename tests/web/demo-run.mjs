@@ -41,6 +41,8 @@ for (const f of ['ferrochart_wasm.js', 'ferrochart_wasm_bg.wasm']) await copyFil
 // Static files the examples load (wallet avatars).
 await cp(fileURLToPath(new URL('../../site/public/avatars/', import.meta.url)), `${site}avatars/`, { recursive: true });
 
+await copyFile(fileURLToPath(new URL('../../crates/ferrochart-wasm/js/trading.js', import.meta.url)), `${site}trading.js`);
+
 const server = await startSiteServer(site);
 const launch = () => chromium.launch({ channel: 'chrome', headless: false });
 let browser = await launch();

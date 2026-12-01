@@ -1,4 +1,4 @@
-<!-- source: 29436687cf -->
+<!-- source: 848988b7fd -->
 # Python
 
 `ferrochart`パッケージは、Pythonからネイティブウィンドウ、Jupyter、またはPNGにチャートを描画します。描画にはGPU（Metal、Vulkan、DirectX 12）を使い、CPUへのフォールバックもあります。pandasやpolarsのDataFrame、またはNumPy配列のdictを受け取ります。
@@ -47,6 +47,9 @@ candles.append(new_bars)
 line = chart.add_series("line", color="#ff9800", line_width=2)
 candles.apply_options(down_color="#e91e63")
 candles.create_price_line(101.5, title="target", line_style="dashed")
+stop = candles.create_price_line(98.5, title="stop", draggable=True, price_step=0.25)
+y = candles.price_to_coordinate(98.5)      # CSS px from the top; None before the first frame
+price = candles.coordinate_to_price(200)   # and back
 candles.set_markers([{"time": t, "position": "below_bar", "shape": "arrow_up", "text": "buy"}])
 whale = chart.add_icon(avatar)       # a (height, width, 4) uint8 array; RGB works too
 candles.set_markers([{"time": t, "icon": whale, "size": 24, "border": "#2fbf71"},
@@ -67,6 +70,7 @@ renko.set_data(df)                   # OHLC bars in, Renko bricks drawn
 d = chart.drawings
 trend = d.add("trend_line", [(t0, 100.0), (t1, 120.0)], style={"line": "#e91e63", "line_width": 2})
 d.add("fib_retracement", [(t0, 90.0), (t1, 130.0)], params={"levels": [0, 0.382, 0.618, 1]})
+d.add("long_position", [(t0, 100.0), (t1, 106.0), (t1, 98.0)], params={"quantity": 250, "currency": "$"})
 d.start_tool("rectangle")            # the next clicks in the window draw one
 d.undo()
 
@@ -87,9 +91,9 @@ def clicked(e):
 chart.on("crosshair_move", lambda e: print(e["point"]))
 ```
 
-イベント：`click`、`crosshair_move`、`visible_range_changed`、`need_more_history`、`drawing_created`、`drawing_modified`、`drawing_removed`、`drawing_selected`、`warning`、`marker_hover`（`series`、`index`、`id`、`overflow`、`bars`、`x`、`y`、`size`を持つdict。ポインターがマーカーから離れたときは`None`）。コールバックはチャートの表示中にメインスレッドで実行されます。
+イベント：`click`、`crosshair_move`、`visible_range_changed`、`need_more_history`、`drawing_created`、`drawing_modified`、`drawing_removed`、`drawing_selected`、`warning`、`marker_hover`（`series`、`index`、`id`、`overflow`、`bars`、`x`、`y`、`size`を持つdict。ポインターがマーカーから離れたときは`None`）、`price_line_drag`（`line`、`id`、`phase`、`from`、`price`を持つdict。[価格ライン](markers.md#price-lines)を参照）。コールバックはチャートの表示中にメインスレッドで実行されます。
 
-マーカーのクリックターゲットには`id`が含まれます。`marker_overflow`ターゲットには、両端を含む足の論理インデックス範囲を表す`bars`も含まれます（ネイティブウィンドウのイベントでは`(from, to)`タプル）。バッジの`id`は、描画されなかった最初のマーカーを識別します。ネイティブPythonのイベントは元のマーカー辞書を返しません。アプリケーションのオブジェクトは、`id`をキーとする対応表に保持してください。
+ドラッグ可能な価格ラインをクリックすると、ターゲットの種類は`price_line`になり、そのラインの`id`が含まれます。マーカーのクリックターゲットには`id`が含まれます。`marker_overflow`ターゲットには、両端を含む足の論理インデックス範囲を表す`bars`も含まれます（ネイティブウィンドウのイベントでは`(from, to)`タプル）。バッジの`id`は、描画されなかった最初のマーカーを識別します。ネイティブPythonのイベントは元のマーカー辞書を返しません。アプリケーションのオブジェクトは、`id`をキーとする対応表に保持してください。
 
 ## 中国語、日本語、韓国語のテキスト
 

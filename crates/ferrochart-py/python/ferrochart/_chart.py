@@ -43,6 +43,7 @@ EVENTS = (
     "drawing_selected",
     "warning",
     "marker_hover",
+    "price_line_drag",
 )
 
 
@@ -50,6 +51,16 @@ def _dispatch(ref: "weakref.ref[Chart]", name: str, payload: dict[str, Any] | No
     """The native event handler of a chart (holds it weakly: no cycle)."""
     chart = ref()
     if chart is not None:
+        # Core ids of price lines become the ids of the `PriceLine`s.
+        p = payload
+        if name == "click" and p is not None:
+            p = p.get("target")
+            if not isinstance(p, dict) or p.get("type") != "price_line":
+                p = None
+        elif name != "price_line_drag":
+            p = None
+        if p is not None:
+            p["id"] = next((k for k, l in chart._lines.items() if l._native.id == p["id"]), None)
         chart._emit(name, payload)
 
 
@@ -112,6 +123,7 @@ class Chart:
         # Operations for the Jupyter front end (in a kernel only).
         self._rec = _jupyter.Recorder() if _jupyter.recording() else None
         self._next_line = 0
+        self._lines: dict[int, PriceLine] = {}
         self._drawings: Drawings | None = None
         self._handlers: dict[str, list[Callable[[dict[str, Any]], Any]]] = {}
         ref = weakref.ref(self)
@@ -390,7 +402,11 @@ class Chart:
         `bars`, `x`, `y` (center, CSS px) and `size` (diameter);
         `crosshair_move`: `point` (None or `logical_index`, `time`, `pane`,
         `price`, `bar`); `visible_range_changed`: `from`, `to`;
-        `need_more_history`: `bars_before_start`; `drawing_*`: `id`.
+        `need_more_history`: `bars_before_start`; `drawing_*`: `id`;
+        `price_line_drag`: `line` (the `PriceLine`), `id` (its `id`), `phase`
+        ('moving', 'dropped': its options hold the new price, set `from` again
+        to refuse it, or 'cancelled'), `from` and `price`. A click on a
+        draggable line has a target of type 'price_line' with `id`.
 
         With `show()` callbacks run on the main thread during `show`; with
         `show(block=False)` they are queued and run on the main thread
@@ -430,10 +446,14 @@ class Chart:
             return
         if payload is not None:
             target = payload.get("target")
+            if isinstance(target, dict) and target.get("type") == "priceLine":  # from Jupyter
+                target["type"] = "price_line"
             if isinstance(target, dict) and "series" in target:
                 target["series"] = self._series_of(target["series"])
                 if target.get("type") == "markerOverflow":  # from Jupyter
                     target["type"] = "marker_overflow"
+            if name == "price_line_drag":
+                payload["line"] = self._lines.get(payload["id"])
             if name == "marker_hover" and "series" in payload:
                 payload["series"] = self._series_of(payload["series"])
         for cb in handlers:
@@ -650,9 +670,20 @@ class Series:
         self._chart._record({"op": "applyOptions", "series": self.id,
                              "options": _jupyter.series_options(options)})
 
+    def price_to_coordinate(self, price: float) -> float | None:
+        """y of `price`, CSS px from the top of the chart, in the last frame;
+        None before it or if the price has no place on the scale."""
+        return self._native.price_to_coordinate(float(price))
+
+    def coordinate_to_price(self, y: float) -> float | None:
+        """Price at `y`, CSS px from the top of the chart, in the last frame."""
+        return self._native.coordinate_to_price(float(y))
+
     def create_price_line(self, price: float, **options: Any) -> PriceLine:
         """A horizontal line at `price`. Options: `color`, `line_width`,
-        `line_style`, `axis_label_visible`, `title`."""
+        `line_style`, `axis_label_visible`, `title`, `draggable` (the user can
+        move it: `price_line_drag` events), `price_step` (dragged prices are
+        rounded to a multiple of it; None does not round)."""
         o = {"price": float(price), **options}
         line = PriceLine(self._chart, self._native.create_price_line(o))
         self._chart._record({"op": "createPriceLine", "series": self.id, "id": line._id,
@@ -738,6 +769,12 @@ class PriceLine:
         self._native = native
         self._id = chart._next_line
         chart._next_line += 1
+        chart._lines[self._id] = self
+
+    @property
+    def id(self) -> int:
+        """Id of the line, unique within its chart (`price_line_drag` events)."""
+        return self._id
 
     @property
     def options(self) -> dict[str, Any]:
@@ -749,6 +786,7 @@ class PriceLine:
 
     def remove(self) -> None:
         self._native.remove()
+        self._chart._lines.pop(self._id, None)
         self._chart._record({"op": "removePriceLine", "id": self._id})
 
 

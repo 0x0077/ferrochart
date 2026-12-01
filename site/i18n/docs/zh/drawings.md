@@ -1,4 +1,4 @@
-<!-- source: 58a84755b2 -->
+<!-- source: b0687d445d -->
 # 画线工具
 
 画线是由用户或代码放置在图表上的对象：趋势线、矩形、斐波那契工具、多空仓位、形态、文本等等。每个画线对象的锚点都位于数据空间（时间和价格）中，因此在图表平移、缩放或改变尺寸时，它始终附着在 K 线上。创建、选中、拖动、删除和撤销/重做都由 FerroChart 自行处理；你的页面只需启用工具，并在需要时响应画线事件。
@@ -31,7 +31,7 @@ drawings.undo();
 | `paneOf(id)` | 画线所在窗格的 id |
 | `setAnchors(id, anchors)` | 移动锚点 |
 | `setStyle(id, style)` | 修改部分样式键 |
-| `setParam(id, key, value)` | 设置工具参数（`text`、`levels`） |
+| `setParam(id, key, value)` | 设置工具参数（`text`、`levels`、`quantity`、`currency`） |
 | `select(id)` / `selected` | 选中 |
 | `setVisible(id, visible)` / `isVisible(id)` | 显示或隐藏 |
 | `setLocked(id, locked)` / `isLocked(id)` | 锁定以防拖动 |
@@ -77,7 +77,7 @@ drawings.undo();
 |---|---|---|
 | `price_range` | 2 | 带阴影的区间，显示从第一个锚点到第二个锚点的价格变化和百分比变化 |
 | `date_range` | 2 | 带阴影的区间，显示 K 线数量和时长 |
-| `long_position` | 3（单击 2 次） | 入场（第一个锚点）、止盈（第二个）和止损（第三个）。创建时止损以入场价为中心与止盈对称。显示盈亏区域、带价格和百分比的标签以及盈亏比 |
+| `long_position` | 3（单击 2 次） | 入场（第一个锚点）、止盈（第二个）和止损（第三个）。创建时止损以入场价为中心与止盈对称。显示盈亏区域、带价格和百分比的标签以及盈亏比。参数 `quantity` 和 `currency`（见[图表交易](#chart-trading)） |
 | `short_position` | 3（单击 2 次） | 同 `long_position`，百分比按空头交易计算 |
 
 **斐波那契与江恩**
@@ -197,7 +197,7 @@ interface DrawingData {
 遇到未知类型、锚点过少或过多、非有限价格、未知窗格、无效样式或无效参数时，`add` 会抛出异常，且不添加任何内容。通过代码添加的画线不会被选中。
 
 `get(id)` 返回包含所有键的保存形式：`kind`、`anchors`、完整的
-`style`，以及包含该类型参数的 `params`（`text` 和 `callout` 的 `text`，斐波那契回撤和扩展的 `levels`）。把它传给
+`style`，以及包含该类型参数的 `params`（`text` 和 `callout` 的 `text`，斐波那契回撤和扩展的 `levels`，以及已设置时仓位的 `quantity` 和 `currency`）。把它传给
 `add` 即可复制一个画线：
 
 ```ts
@@ -236,6 +236,8 @@ chart.drawings.setParam(fibId, 'levels', [0, 0.5, 1, 1.618]);
 |---|---|---|
 | `text` | `text`、`callout` | 字符串 |
 | `levels` | `fib_retracement`、`fib_extension` | 最多 24 个有限数 |
+| `quantity` | `long_position`、`short_position` | 大于 0 的有限数；默认不设置 |
+| `currency` | `long_position`、`short_position` | 不超过 8 字节（UTF-8）的字符串，写在金额前；默认为空 |
 
 类型错误的值会抛出异常，画线保持不变。样式和参数的修改会发送 `drawingModified`，并且可以撤销。
 
@@ -389,6 +391,122 @@ refresh();
 
 通过按钮触发的撤销和重做会在下一帧之后发送 `drawingCreated`、
 `drawingModified` 或 `drawingRemoved`，从而刷新按钮状态。
+
+## 图表交易
+
+多头和空头仓位可以显示数量，可选模块 `@ferrochart/core/trading` 则提供下单条和委托线。这些工具只报告**意图**，即用户想做什么。它们不发出任何网络请求，也不保存账户或凭证。发送委托、签名和风险检查都由你的应用负责。
+
+### 仓位数量
+
+`long_position` 和 `short_position` 接受参数 `quantity` 和 `currency`。设置数量后，止盈和止损标签显示百分比和盈亏金额（价差 × 数量），不再显示价格；入场标签显示方向、数量和盈亏比。`currency` 是写在金额前的货币符号。
+
+```ts
+const id = chart.drawings.add({
+  kind: 'long_position',
+  anchors: [
+    { time: Date.UTC(2024, 0, 10), price: 100 },  // entry
+    { time: Date.UTC(2024, 0, 20), price: 106 },  // target
+    { time: Date.UTC(2024, 0, 20), price: 98 },   // stop
+  ],
+  params: { quantity: 250, currency: '$' },
+});
+chart.drawings.setParam(id, 'quantity', 100);
+```
+
+`riskQuantity` 计算从 `entry` 到 `stop` 正好亏损 `risk` 的数量，并向下取整为 `step`（可选）的倍数。没有可用数量时返回 0：价差为零、没有风险金额，或不足一个 `step`。
+
+```ts
+import { riskQuantity } from '@ferrochart/core/trading';
+
+riskQuantity({ entry: 100, stop: 98, risk: 500, step: 0.1 }); // 250
+```
+
+### 下单条
+
+`createTradeTicket(chart, series, options)` 在选中的仓位旁显示一个操作条，包含方向、数量、风险金额和下单按钮。它插入在 canvas 之后，因此 canvas 的父元素应设置定位（`position: relative`）。
+
+| 选项 | 含义 |
+|---|---|
+| `canvas` | 图表的 canvas；必填 |
+| `onPlaceOrder(intent)` | 点击按钮时调用，按钮会等待返回的 Promise；被拒绝时显示其错误信息。必填 |
+| `risk` | 触及止损时亏损的金额；用于计算未设置数量的仓位 |
+| `currency` | 画线上写在金额前的货币符号，最多 8 字节 |
+| `priceStep` | 意图中的价格取整为它的倍数 |
+| `quantityStep` | 数量为它的倍数 |
+| `text` | 操作条的文字，用于翻译：`long`、`short`、`quantity`、`risk`、`placeOrder`、`placing`、`failed` |
+
+按风险计算的仓位会随入场价和止损价调整数量，直到用户输入数量；再输入风险金额则恢复按风险计算。仓位有数量，且止盈和止损位于入场价的正确一侧时，按钮才可用。意图包含 `side`（`'buy'` 或 `'sell'`）、`entry`、`target`、`stop`、`quantity` 和 `drawing`（仓位画线的 id）。
+
+### 委托线
+
+`createTradingLines(chart, series, options?)` 管理委托、持仓、止盈和止损的[价格线](markers.md#price-lines)。`set(line)` 添加一条线，或替换 `id` 相同的线；`get(id)`、`ids()` 和 `remove(id)` 用于读取和移除。
+
+| 字段 | 含义 |
+|---|---|
+| `id` | 自定义 id，字符串或数字 |
+| `kind` | `'order'`、`'position'`、`'takeProfit'` 或 `'stopLoss'` |
+| `price` | 价格，必须是有限值 |
+| `quantity` | 显示在默认标题中 |
+| `title` | 右端的文字；默认为类型和数量 |
+| `color` | 默认为该类型的颜色 |
+| `draggable` | 默认 `true`，持仓为 `false` |
+
+用户拖动一条线并松开后，会调用 `onModify({ id, kind, from, price })`。在返回的 Promise 完成之前，这条线不能再次拖动。Promise 被拒绝或返回 `false` 时，线回到 `from`；`onError(error, id)` 会收到拒绝的原因。期间由你 `set` 或移除的线保持你设置的状态。没有 `onModify` 时，线不能拖动。`priceStep` 对拖动的价格取整。
+
+### 示例：从仓位到委托
+
+请在 `chart.destroy()` 之前，对下单条和委托线调用 `destroy()`。
+
+```ts
+import { FerroChart } from '@ferrochart/core';
+import { createTradeTicket, createTradingLines } from '@ferrochart/core/trading';
+
+const canvas = document.getElementById('chart') as HTMLCanvasElement;
+const chart = await FerroChart.create(canvas);
+const candles = chart.addCandlestickSeries();
+candles.setData(bars); // your OHLC columns
+
+// Your own code: your server checks, signs and sends the order.
+async function send(path: string, body: object): Promise<void> {
+  const r = await fetch(path, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  if (!r.ok) throw new Error(`refused: ${r.status}`);
+}
+
+const lines = createTradingLines(chart, candles, {
+  priceStep: 0.5,
+  onModify: ({ id, price }) => send('/orders/modify', { id, price }),
+  onError: (e, id) => console.warn(`${id} not changed`, e),
+});
+
+const ticket = createTradeTicket(chart, candles, {
+  canvas,
+  risk: 500,
+  currency: '$',
+  priceStep: 0.5,
+  quantityStep: 0.001,
+  async onPlaceOrder(intent) {
+    await send('/orders', intent);
+    const { entry, target, stop, quantity, drawing } = intent;
+    lines.set({ id: 'entry', kind: 'order', price: entry, quantity });
+    lines.set({ id: 'tp', kind: 'takeProfit', price: target, quantity });
+    lines.set({ id: 'sl', kind: 'stopLoss', price: stop, quantity });
+    chart.drawings.remove(drawing);
+  },
+});
+
+chart.drawings.startTool('long_position'); // two clicks: entry, then target
+
+// When the page removes the chart:
+function dispose() {
+  ticket.destroy();
+  lines.destroy();
+  chart.destroy();
+}
+```
 
 ## 自定义工具
 

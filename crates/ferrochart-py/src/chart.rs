@@ -754,6 +754,17 @@ impl Series {
         self.with(|c| c.set_series_options(self.id, o)).map_err(err)
     }
 
+    /// y (CSS px from the top) of `price` in the last frame.
+    fn price_to_coordinate(&self, price: f64) -> Option<f32> {
+        self.with(|c| c.price_to_coordinate(self.id, price))
+            .map(|y| y.0)
+    }
+
+    /// Price at `y` (CSS px from the top) in the last frame.
+    fn coordinate_to_price(&self, y: f32) -> Option<f64> {
+        self.with(|c| c.coordinate_to_price(self.id, ferrochart_core::geom::Css(y)))
+    }
+
     fn create_price_line(&self, options: &Bound<'_, PyDict>) -> PyResult<PriceLine> {
         let o = opts::price_line_options(PriceLineOptions::default(), options)?;
         let id = self
@@ -869,6 +880,11 @@ pub(crate) struct PriceLine {
 
 #[pymethods]
 impl PriceLine {
+    #[getter]
+    fn id(&self) -> u32 {
+        self.id.0
+    }
+
     fn options<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         let o = self
             .shared

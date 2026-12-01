@@ -80,6 +80,7 @@ const EVENT_NAMES = {
   drawing_selected: 'drawingSelected',
   warning: 'warning',
   marker_hover: 'markerHover',
+  price_line_drag: 'priceLineDrag',
 };
 
 const PLOT_EVENT_NAMES = {
@@ -205,6 +206,13 @@ class View {
     return plain(out);
   }
 
+  /** Ids of price lines here → ids of Python's `PriceLine`s. */
+  linePayload(name, e) {
+    const t = name === 'priceLineDrag' ? e : name === 'click' && e.target?.type === 'priceLine' ? e.target : null;
+    if (t) t.id = [...this.lines].find(([, l]) => l.id === t.id)?.[0] ?? null;
+    return e;
+  }
+
   /** Forwards the events Python listens to. */
   subscribe() {
     if (!this.chart) return;
@@ -214,7 +222,7 @@ class View {
     for (const py of this.model.get('events') || []) {
       const name = (plot ? PLOT_EVENT_NAMES : EVENT_NAMES)[py];
       if (!name) continue;
-      const cb = (e) => this.model.send({ type: 'event', name: py, payload: plot ? this.plotPayload(e) : plain(e) });
+      const cb = (e) => this.model.send({ type: 'event', name: py, payload: plot ? this.plotPayload(e) : this.linePayload(name, plain(e)) });
       this.chart.on(name, cb);
       this.listeners.push([name, cb]);
     }

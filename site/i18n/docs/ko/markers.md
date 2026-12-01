@@ -1,4 +1,4 @@
-<!-- source: 610fb1bc72 -->
+<!-- source: a4d350349b -->
 # 마커와 가격선
 
 마커는 봉에 붙는 작은 도형이며 텍스트를 함께 달 수 있습니다. 매수·매도 신호나
@@ -352,6 +352,8 @@ const stop = candles.createPriceLine({ price: 98.5, color: '#ef5350', title: 'St
 | `lineStyle` | `'solid' \| 'dashed' \| 'dotted'` | `'dashed'` | 대시 패턴 |
 | `axisLabelVisible` | `boolean` | `true` | 가격 축에 가격 레이블 표시 |
 | `title` | `string` | `''` | 플롯 오른쪽 끝에서 선 위에 표시되는 텍스트, 없으면 빈 문자열 |
+| `draggable` | `boolean` | `false` | 사용자가 선을 위아래로 드래그할 수 있음(`priceLineDrag` 이벤트) |
+| `priceStep` | `number \| null` | `null` | 드래그한 가격을 이 값(0보다 큼)의 배수로 반올림, `null`이면 반올림하지 않음 |
 
 축 레이블은 시리즈의 가격 형식(`pricePrecision`)을 사용합니다. 가격 축의
 레이블이 겹치면 서로 떨어지도록 옮겨집니다. 보이는 가격 범위 밖에 있는 가격선은
@@ -375,22 +377,49 @@ stop.remove();
 
 ### 예제: 드래그할 수 있는 주문선
 
-가격선은 스스로 입력을 처리하지 않습니다. 차트의 이벤트와 좌표 변환을 조합하거나,
-사용자가 드래그할 수 있는 `horizontal_line` 드로잉을 사용하세요
-([드로잉 도구](drawings.md) 참고).
+`draggable: true`로 설정하면 사용자가 가격선을 위아래로 드래그할 수 있습니다.
+`priceLineDrag` 이벤트는 선의 `id`, 드래그 전 가격(`from`), 현재 가격 `price`, 단계
+`phase`를 알려 줍니다.
+
+| `phase` | 의미 |
+|---|---|
+| `'moving'` | 선이 포인터를 따라가는 중, 옵션은 아직 바뀌지 않음 |
+| `'dropped'` | 놓음: 옵션에 새 가격이 들어 있음. 거부하려면 `from`을 다시 설정 |
+| `'cancelled'` | Escape, 포인터 취소, 또는 원래 가격에서 놓음. 원래 가격 유지 |
 
 ```ts
-const id = chart.drawings.add({
-  kind: 'horizontal_line',
-  anchors: [{ time: Date.UTC(2024, 0, 1), price: 101.25 }],
-  style: { line: '#2962ff' },
+const order = candles.createPriceLine({
+  price: 101.25,
+  title: 'Sell limit',
+  draggable: true,
+  priceStep: 0.25,
 });
+const minPrice = 100; // your own rule
 
-chart.on('drawingModified', (e: ChartEventMap['drawingModified']) => {
-  if (e.id !== id) return;
-  const price = chart.drawings.get(id)?.anchors[0].price;
-  if (price !== undefined) console.log('order moved to', price);
+chart.on('priceLineDrag', (e: ChartEventMap['priceLineDrag']) => {
+  if (e.id !== order.id || e.phase !== 'dropped') return;
+  if (e.price < minPrice) order.applyOptions({ price: e.from }); // refused: put it back
+  else console.log('order moved to', e.price);
 });
+```
+
+서버 응답처럼 답이 나중에 오는 경우에는 `createTradingLines`를 사용하세요. 그때까지
+다시 드래그하지 못하게 막습니다([차트 트레이딩](drawings.md#chart-trading) 참고).
+
+Rust에서는 `PriceLineOptions`의 `draggable`과 `price_step`을 설정합니다. 이벤트는
+`ChartEvent::PriceLineDrag { id, phase, from, price }`이며 `phase`는
+`PriceLineDragPhase`(`Moving`, `Dropped`, `Cancelled`)입니다. 새 가격을 거부하려면
+`Chart::update_price_line`을 사용합니다. Python에서는 옵션이 `draggable`과
+`price_step`, 이벤트가 `price_line_drag`이며, 이벤트의 `line`이 해당
+`PriceLine`입니다.
+
+```python
+order = candles.create_price_line(101.25, title="Sell limit", draggable=True, price_step=0.25)
+
+@chart.on("price_line_drag")
+def dragged(e):
+    if e["phase"] == "dropped" and e["price"] < 100:
+        e["line"].apply_options(price=e["from"])   # refused: put it back
 ```
 
 ## 최근 값 레이블과 선

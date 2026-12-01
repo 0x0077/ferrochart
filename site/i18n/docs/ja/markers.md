@@ -1,4 +1,4 @@
-<!-- source: 610fb1bc72 -->
+<!-- source: a4d350349b -->
 # マーカーと価格ライン
 
 マーカーは、足に付ける小さな図形で、テキストも付けられます。売買シグナルやニュースなどに使います。マーカーには画像（ウォレットやアカウントのアバター）や`DB`のような短いバッジも表示でき、混み合った足ではマーカーを「+k」バッジにまとめられます。価格ラインは固定価格の水平線で、注文、ストップ、ターゲットなどに使います。どちらもシリーズに属します。各シリーズには最新値ラベルと最新値ラインもあり、シリーズのオプションでオン・オフを切り替えます。
@@ -253,6 +253,8 @@ const stop = candles.createPriceLine({ price: 98.5, color: '#ef5350', title: 'St
 | `lineStyle` | `'solid' \| 'dashed' \| 'dotted'` | `'dashed'` | 破線のパターン |
 | `axisLabelVisible` | `boolean` | `true` | 価格軸上の価格ラベル |
 | `title` | `string` | `''` | プロットの右端でラインの上に表示するテキスト。なしの場合は空 |
+| `draggable` | `boolean` | `false` | ユーザーがラインを上下にドラッグできます（`priceLineDrag`イベント） |
+| `priceStep` | `number \| null` | `null` | ドラッグした価格をこの値（0より大きい）の倍数に丸めます。`null`では丸めません |
 
 軸ラベルはシリーズの価格フォーマット（その`pricePrecision`）を使います。価格軸上のラベルは、重なりそうなときは互いに離して配置されます。表示中の価格範囲の外にある価格ラインは描画されません。
 
@@ -272,20 +274,41 @@ stop.remove();
 
 ### 例：ドラッグできる注文ライン
 
-価格ラインは自分では入力を処理しません。チャートのイベントと座標変換を組み合わせるか、ユーザーがドラッグできる`horizontal_line`描画を使ってください（[描画ツール](drawings.md)を参照）。
+`draggable: true`を指定すると、ユーザーは価格ラインを上下にドラッグできます。`priceLineDrag`イベントは、ラインの`id`、ドラッグ前の価格（`from`）、現在の価格`price`、段階`phase`を通知します。
+
+| `phase` | 意味 |
+|---|---|
+| `'moving'` | ラインがポインターに追従中。オプションはまだ変わりません |
+| `'dropped'` | 離された状態。オプションは新しい価格になっています。拒否するには`from`を設定し直します |
+| `'cancelled'` | Escape、ポインターのキャンセル、または元の価格で離した場合。元の価格のままです |
 
 ```ts
-const id = chart.drawings.add({
-  kind: 'horizontal_line',
-  anchors: [{ time: Date.UTC(2024, 0, 1), price: 101.25 }],
-  style: { line: '#2962ff' },
+const order = candles.createPriceLine({
+  price: 101.25,
+  title: 'Sell limit',
+  draggable: true,
+  priceStep: 0.25,
 });
+const minPrice = 100; // your own rule
 
-chart.on('drawingModified', (e: ChartEventMap['drawingModified']) => {
-  if (e.id !== id) return;
-  const price = chart.drawings.get(id)?.anchors[0].price;
-  if (price !== undefined) console.log('order moved to', price);
+chart.on('priceLineDrag', (e: ChartEventMap['priceLineDrag']) => {
+  if (e.id !== order.id || e.phase !== 'dropped') return;
+  if (e.price < minPrice) order.applyOptions({ price: e.from }); // refused: put it back
+  else console.log('order moved to', e.price);
 });
+```
+
+サーバーなどから後で回答が届く場合は、`createTradingLines`を使ってください。回答があるまで次のドラッグを止めます（[チャートトレード](drawings.md#chart-trading)を参照）。
+
+Rustでは`PriceLineOptions`の`draggable`と`price_step`を設定します。イベントは`ChartEvent::PriceLineDrag { id, phase, from, price }`で、`phase`は`PriceLineDragPhase`（`Moving`、`Dropped`、`Cancelled`）です。新しい価格を拒否するには`Chart::update_price_line`を使います。Pythonではオプションが`draggable`と`price_step`、イベントが`price_line_drag`で、その`line`が該当する`PriceLine`です。
+
+```python
+order = candles.create_price_line(101.25, title="Sell limit", draggable=True, price_step=0.25)
+
+@chart.on("price_line_drag")
+def dragged(e):
+    if e["phase"] == "dropped" and e["price"] < 100:
+        e["line"].apply_options(price=e["from"])   # refused: put it back
 ```
 
 ## 最新値ラベルとライン

@@ -1,4 +1,4 @@
-<!-- source: 29436687cf -->
+<!-- source: 848988b7fd -->
 # Python
 
 `ferrochart` 패키지는 Python에서 네이티브 창, Jupyter, PNG로 차트를 그립니다.
@@ -54,6 +54,9 @@ candles.append(new_bars)
 line = chart.add_series("line", color="#ff9800", line_width=2)
 candles.apply_options(down_color="#e91e63")
 candles.create_price_line(101.5, title="target", line_style="dashed")
+stop = candles.create_price_line(98.5, title="stop", draggable=True, price_step=0.25)
+y = candles.price_to_coordinate(98.5)      # CSS px from the top; None before the first frame
+price = candles.coordinate_to_price(200)   # and back
 candles.set_markers([{"time": t, "position": "below_bar", "shape": "arrow_up", "text": "buy"}])
 whale = chart.add_icon(avatar)       # a (height, width, 4) uint8 array; RGB works too
 candles.set_markers([{"time": t, "icon": whale, "size": 24, "border": "#2fbf71"},
@@ -74,6 +77,7 @@ renko.set_data(df)                   # OHLC bars in, Renko bricks drawn
 d = chart.drawings
 trend = d.add("trend_line", [(t0, 100.0), (t1, 120.0)], style={"line": "#e91e63", "line_width": 2})
 d.add("fib_retracement", [(t0, 90.0), (t1, 130.0)], params={"levels": [0, 0.382, 0.618, 1]})
+d.add("long_position", [(t0, 100.0), (t1, 106.0), (t1, 98.0)], params={"quantity": 250, "currency": "$"})
 d.start_tool("rectangle")            # the next clicks in the window draw one
 d.undo()
 
@@ -105,10 +109,12 @@ chart.on("crosshair_move", lambda e: print(e["point"]))
 이벤트: `click`, `crosshair_move`, `visible_range_changed`,
 `need_more_history`, `drawing_created`, `drawing_modified`, `drawing_removed`,
 `drawing_selected`, `warning`, `marker_hover`(`series`, `index`, `id`, `overflow`,
-`bars`, `x`, `y`, `size`를 담은 dict, 포인터가 마커를 벗어나면 `None`). 콜백은 차트가
-표시되는 동안 메인 스레드에서 실행됩니다.
+`bars`, `x`, `y`, `size`를 담은 dict, 포인터가 마커를 벗어나면 `None`),
+`price_line_drag`(`line`, `id`, `phase`, `from`, `price`를 담은 dict,
+[가격선](markers.md#price-lines) 참고). 콜백은 차트가 표시되는 동안 메인 스레드에서 실행됩니다.
 
-마커 클릭 target에는 `id`가 포함되며, `marker_overflow` target에는 양 끝을
+드래그 가능한 가격선을 클릭하면 target의 타입은 `price_line`이며 그 선의 `id`가
+포함됩니다. 마커 클릭 target에는 `id`가 포함되며, `marker_overflow` target에는 양 끝을
 포함한 논리 봉 범위인 `bars`도 있습니다(네이티브 창 이벤트에서는 `(from, to)`
 튜플). 배지의 `id`는 숨겨진 첫 번째 마커를 식별합니다. 네이티브 Python 이벤트는
 원래 마커 딕셔너리를 반환하지 않습니다. 애플리케이션 객체는 `id`를 키로 하는

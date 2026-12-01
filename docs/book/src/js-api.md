@@ -51,7 +51,7 @@ effect, in Vue `onMounted`, and skip server rendering for the component (see
 | [`FerroChart`](https://ferrochart.com/docs/api/FerroChart) | `FerroChart.create(canvas, options?)` | A financial chart on a `<canvas>`: panes, series, scales, crosshair, drawings |
 | [`Series`](https://ferrochart.com/docs/api/Series) | `chart.addSeries`, `addCandlestickSeries`, `addVolumeSeries`, `addTransformSeries`, order-flow `add*` | One data series |
 | [`Indicator`](https://ferrochart.com/docs/api/Indicator) | `chart.addIndicator` | An indicator and its output series |
-| [`PriceLine`](https://ferrochart.com/docs/api/PriceLine) | `series.createPriceLine` | A horizontal line at a price |
+| [`PriceLine`](https://ferrochart.com/docs/api/PriceLine) | `series.createPriceLine` | A horizontal line at a price, draggable if you want |
 | [`Drawings`](https://ferrochart.com/docs/api/Drawings) | `chart.drawings` | The chart's drawings and drawing tools |
 | [`SyncGroup`](https://ferrochart.com/docs/api/SyncGroup) | `new SyncGroup()` | Links crosshair, visible range and drawings of several charts |
 | [`FerroPlot`](https://ferrochart.com/docs/api/FerroPlot) | `FerroPlot.create(canvas, options?)` | A general x/y plot (numbers, categories, dates) |
@@ -81,6 +81,9 @@ use them. Fractional values are positions between bar centers.
 Positions are **CSS pixels** from the canvas' top-left corner, as in DOM
 events. The canvas is sized by CSS; the chart sets its backing store to the
 CSS size × `devicePixelRatio` and follows size changes by itself.
+`series.priceToCoordinate(price)` and `series.coordinateToPrice(y)` convert
+between prices and y in the last frame; they return `null` before it, or for a
+price that has no place on the scale.
 
 ### Colors
 

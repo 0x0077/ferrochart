@@ -1,4 +1,4 @@
-<!-- source: bc2d94fef4 -->
+<!-- source: 6f9dab6c69 -->
 # クロスヘアとイベント
 
 チャートは、その上で起きたことをイベントで通知します。クロスヘアの移動、クリック、表示範囲の変化、描画の作成や編集などです。この章ではすべてのイベントについて、ペイロードと発火タイミングを一覧にし、よくある使い方を2つ紹介します。クロスヘアに追従する凡例と、マーカーやシリーズのクリックへの応答です。
@@ -76,6 +76,7 @@ chart.destroy();
 | `drawingSync` | `{}` | 取り出し待ちの描画同期操作がチャートにあるとき |
 | `warning` | `ChartWarning` | チャートが自動的に何かを調整したとき |
 | `markerHover` | `MarkerHoverEvent \| null` | ポインターがマーカーまたは「+k」バッジに乗ったとき、または離れたとき |
+| `priceLineDrag` | `PriceLineDragEvent` | ユーザーがドラッグ可能な価格ラインをドラッグしたとき |
 
 ### click
 
@@ -91,6 +92,7 @@ interface ClickEvent {
 }
 
 type ClickTarget =
+  | { type: 'priceLine'; id: number }
   | { type: 'drawing'; id: number }
   | { type: 'marker'; series: Series; index: number; id: number; marker: Marker }
   | { type: 'markerOverflow'; series: Series; first: number; count: number; id: number; bars: { from: number; to: number }; marker: Marker }
@@ -101,10 +103,11 @@ type ClickTarget =
 
 `target`はポインターの下にあったもので、次の順で判定されます。
 
-1. **描画**（本体またはハンドルのいずれか）：`{ type: 'drawing', id }`。描画を押すと、その描画が選択されます。
-2. **マーカー**：`{ type: 'marker', series, index, id, marker }`。`index`は時刻順にソートした`series.markers()`での位置、`id`は独自のマーカーid（省略時は0）、`marker`は独自のフィールドも含めた、`setMarkers`に渡した元のオブジェクトです。折りたたみやクラスタリングの「+k」バッジは`{ type: 'markerOverflow', series, first, count, id, bars, marker }`を持ちます。`first`は描画されなかった最初のマーカーのソート後のインデックス、`count`はその側で描画されなかった数、`id`/`marker`は最初のマーカーを指し、`bars: { from, to }`は両端を含む足の論理インデックス範囲です。描画されなかったマーカーは、ソート済みリスト内で連続しているとは限りません。独自のデータには`id`/`marker`を使ってください。[マーカーの独自データ](markers.md#your-own-data-on-a-marker)と[クラスタリング](markers.md#clustering-across-bars)を参照してください。
-3. **シリーズ**：ポインターがローソク足の実体やヒゲの上、ラインから4 CSS px以内、ヒストグラムのバーの内側、またはドットの上にあるとき`{ type: 'series', series }`。シリーズが重なっている場合は、最後に追加されたものが優先されます。
-4. 何もない場所では`null`。
+1. **ドラッグ可能な価格ライン**：`{ type: 'priceLine', id }`。`id`はその`PriceLine`のidです。これより優先されるのは描画のハンドルだけです。ドラッグできないラインはtargetになりません。
+2. **描画**（本体またはハンドルのいずれか）：`{ type: 'drawing', id }`。描画を押すと、その描画が選択されます。
+3. **マーカー**：`{ type: 'marker', series, index, id, marker }`。`index`は時刻順にソートした`series.markers()`での位置、`id`は独自のマーカーid（省略時は0）、`marker`は独自のフィールドも含めた、`setMarkers`に渡した元のオブジェクトです。折りたたみやクラスタリングの「+k」バッジは`{ type: 'markerOverflow', series, first, count, id, bars, marker }`を持ちます。`first`は描画されなかった最初のマーカーのソート後のインデックス、`count`はその側で描画されなかった数、`id`/`marker`は最初のマーカーを指し、`bars: { from, to }`は両端を含む足の論理インデックス範囲です。描画されなかったマーカーは、ソート済みリスト内で連続しているとは限りません。独自のデータには`id`/`marker`を使ってください。[マーカーの独自データ](markers.md#your-own-data-on-a-marker)と[クラスタリング](markers.md#clustering-across-bars)を参照してください。
+4. **シリーズ**：ポインターがローソク足の実体やヒゲの上、ラインから4 CSS px以内、ヒストグラムのバーの内側、またはドットの上にあるとき`{ type: 'series', series }`。シリーズが重なっている場合は、最後に追加されたものが優先されます。
+5. 何もない場所では`null`。
 
 targetに含まれる`Series`オブジェクトは、既存のシリーズを指す新しいハンドルです。`===`ではなく`id`で比較してください。
 
@@ -237,6 +240,19 @@ interface MarkerHoverEvent {
 ```
 
 ポインターがマーカーから離れると、ペイロードは`null`になります。あるマーカーから別のマーカーへ直接移動した場合は、新しいマーカーだけが送られます。ポインターの下のマーカーはフレームの描画時に判定されるため、イベントは1フレームにつき最大1回です。描画は対象外で、イントロアニメーションの再生中はどのマーカーもホバー中とはみなされません。アバターやバッジのツールチップに使えます（[マーカー](markers.md)を参照）。
+
+### priceLineDrag
+
+```ts
+interface PriceLineDragEvent {
+  id: number;             // PriceLine.id
+  phase: 'moving' | 'dropped' | 'cancelled';
+  from: number;           // the price before the drag
+  price: number;          // the price now
+}
+```
+
+`draggable: true`で作成した価格ラインをユーザーがドラッグしている間に送られます。`'moving'`は1フレームにつき最大1回で、この時点ではラインのオプションはまだ変わりません。`'dropped'`はラインが離され、オプションが新しい価格になったことを示します。拒否するには`applyOptions`で`from`を設定し直します。`'cancelled'`（Escape、ポインターのキャンセル、または元の価格で離した場合）では元の価格のままで、`price`は`from`と等しくなります。押してもラインを動かさなかった場合は、代わりに`click`が送られます。[価格ライン](markers.md#price-lines)を参照してください。
 
 ## 例：クロスヘアに追従する凡例
 

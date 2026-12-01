@@ -36,7 +36,7 @@ an undo that brings a drawing back restores its old id.
 | `paneOf(id)` | The pane id of a drawing |
 | `setAnchors(id, anchors)` | Moves the anchors |
 | `setStyle(id, style)` | Changes some style keys |
-| `setParam(id, key, value)` | Sets a tool parameter (`text`, `levels`) |
+| `setParam(id, key, value)` | Sets a tool parameter (`text`, `levels`, `quantity`, `currency`) |
 | `select(id)` / `selected` | Selection |
 | `setVisible(id, visible)` / `isVisible(id)` | Show or hide |
 | `setLocked(id, locked)` / `isLocked(id)` | Lock against dragging |
@@ -83,7 +83,7 @@ Kind names are snake_case strings.
 |---|---|---|
 | `price_range` | 2 | Shaded range with the price change and percent change from the first anchor to the second |
 | `date_range` | 2 | Shaded range with the number of bars and the duration |
-| `long_position` | 3 (2 clicks) | Entry (first anchor), target (second) and stop (third). The stop mirrors the target around the entry when created. Profit and loss areas, labels with prices and percentages, and the reward/risk ratio |
+| `long_position` | 3 (2 clicks) | Entry (first anchor), target (second) and stop (third). The stop mirrors the target around the entry when created. Profit and loss areas, labels with prices and percentages, and the reward/risk ratio. Parameters `quantity` and `currency` (see [Chart trading](#chart-trading)) |
 | `short_position` | 3 (2 clicks) | As `long_position`, with percentages for a short trade |
 
 **Fibonacci and Gann**
@@ -234,8 +234,8 @@ parameter. A drawing added from code is not selected.
 
 `get(id)` returns the saved form with every key: `kind`, `anchors`, the full
 `style`, and `params` with the kind's parameters (`text` for `text` and
-`callout`, `levels` for the Fibonacci retracement and extension). Pass it to
-`add` to copy a drawing:
+`callout`, `levels` for the Fibonacci retracement and extension, `quantity` and
+`currency` for positions that have them). Pass it to `add` to copy a drawing:
 
 ```ts
 const copy = chart.drawings.get(id);
@@ -275,6 +275,8 @@ chart.drawings.setParam(fibId, 'levels', [0, 0.5, 1, 1.618]);
 |---|---|---|
 | `text` | `text`, `callout` | A string |
 | `levels` | `fib_retracement`, `fib_extension` | Up to 24 finite numbers |
+| `quantity` | `long_position`, `short_position` | A finite number above 0; not set by default |
+| `currency` | `long_position`, `short_position` | A string of at most 8 bytes (UTF-8), written before amounts; empty by default |
 
 A value of the wrong type throws and leaves the drawing unchanged. Style and
 parameter changes send `drawingModified` and can be undone.
@@ -438,6 +440,146 @@ refresh();
 Undo and redo triggered from the buttons send `drawingCreated`,
 `drawingModified` or `drawingRemoved` after the next frame, which refreshes the
 buttons.
+
+## Chart trading
+
+Long and short positions can show a size, and the optional module
+`@ferrochart/core/trading` adds an order ticket and order lines. The tools only
+report **intents**: what the user wants to do. They make no network requests
+and keep no accounts or credentials. Sending orders, signing them and checking
+risk belong to your application.
+
+### Position size
+
+`long_position` and `short_position` take the parameters `quantity` and
+`currency`. With a quantity, the target and stop labels show the percentage and
+the profit or loss (price difference × quantity) instead of the price, and the
+entry label shows the side, the quantity and the reward/risk ratio. `currency`
+is the sign written before the amounts.
+
+```ts
+const id = chart.drawings.add({
+  kind: 'long_position',
+  anchors: [
+    { time: Date.UTC(2024, 0, 10), price: 100 },  // entry
+    { time: Date.UTC(2024, 0, 20), price: 106 },  // target
+    { time: Date.UTC(2024, 0, 20), price: 98 },   // stop
+  ],
+  params: { quantity: 250, currency: '$' },
+});
+chart.drawings.setParam(id, 'quantity', 100);
+```
+
+`riskQuantity` gives the quantity that loses `risk` between `entry` and `stop`,
+rounded down to a multiple of `step` (optional). It returns 0 when there is
+none: no distance, no risk, or less than one step.
+
+```ts
+import { riskQuantity } from '@ferrochart/core/trading';
+
+riskQuantity({ entry: 100, stop: 98, risk: 500, step: 0.1 }); // 250
+```
+
+### Order ticket
+
+`createTradeTicket(chart, series, options)` shows a bar beside the selected
+position, with its side, quantity and risk and a Place order button. It is
+placed after the canvas, so the canvas' parent should be positioned
+(`position: relative`).
+
+| Option | Meaning |
+|---|---|
+| `canvas` | The chart's canvas; required |
+| `onPlaceOrder(intent)` | Called by the button, which waits for the returned promise; the message of a rejection is shown. Required |
+| `risk` | Amount to lose at the stop; sizes positions that have no quantity |
+| `currency` | Sign written before amounts on the drawing, at most 8 bytes |
+| `priceStep` | Prices of intents are rounded to a multiple of this |
+| `quantityStep` | Quantities are multiples of this |
+| `text` | Texts of the bar, to translate them: `long`, `short`, `quantity`, `risk`, `placeOrder`, `placing`, `failed` |
+
+A position sized by risk follows its entry and stop until the user types a
+quantity; typing a risk sizes it by risk again. The button is enabled when the
+position has a quantity and its target and stop are on the right sides of the
+entry. The intent has `side` (`'buy'` or `'sell'`), `entry`, `target`, `stop`,
+`quantity` and `drawing`, the id of the position drawing.
+
+### Order lines
+
+`createTradingLines(chart, series, options?)` manages [price
+lines](markers.md#price-lines) for orders, positions, take profits and stops.
+`set(line)` adds a line or replaces the one with the same `id`; `get(id)`,
+`ids()` and `remove(id)` read and remove them.
+
+| Line field | Meaning |
+|---|---|
+| `id` | Your own id, a string or a number |
+| `kind` | `'order'`, `'position'`, `'takeProfit'` or `'stopLoss'` |
+| `price` | Price, must be finite |
+| `quantity` | Shown in the default title |
+| `title` | Text at the right end; by default the kind and quantity |
+| `color` | By default the color of the kind |
+| `draggable` | Default `true`, `false` for positions |
+
+When the user drops a line, `onModify({ id, kind, from, price })` is called.
+The line cannot be dragged again until the returned promise settles. A
+rejection or `false` puts the line back to `from`; `onError(error, id)` receives
+a rejection. Lines that you `set` or remove in the meantime keep your state.
+Without `onModify`, lines cannot be dragged. `priceStep` rounds dragged prices.
+
+### Example: from position to order
+
+Call `destroy()` on the ticket and the lines before `chart.destroy()`.
+
+```ts
+import { FerroChart } from '@ferrochart/core';
+import { createTradeTicket, createTradingLines } from '@ferrochart/core/trading';
+
+const canvas = document.getElementById('chart') as HTMLCanvasElement;
+const chart = await FerroChart.create(canvas);
+const candles = chart.addCandlestickSeries();
+candles.setData(bars); // your OHLC columns
+
+// Your own code: your server checks, signs and sends the order.
+async function send(path: string, body: object): Promise<void> {
+  const r = await fetch(path, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  if (!r.ok) throw new Error(`refused: ${r.status}`);
+}
+
+const lines = createTradingLines(chart, candles, {
+  priceStep: 0.5,
+  onModify: ({ id, price }) => send('/orders/modify', { id, price }),
+  onError: (e, id) => console.warn(`${id} not changed`, e),
+});
+
+const ticket = createTradeTicket(chart, candles, {
+  canvas,
+  risk: 500,
+  currency: '$',
+  priceStep: 0.5,
+  quantityStep: 0.001,
+  async onPlaceOrder(intent) {
+    await send('/orders', intent);
+    const { entry, target, stop, quantity, drawing } = intent;
+    lines.set({ id: 'entry', kind: 'order', price: entry, quantity });
+    lines.set({ id: 'tp', kind: 'takeProfit', price: target, quantity });
+    lines.set({ id: 'sl', kind: 'stopLoss', price: stop, quantity });
+    chart.drawings.remove(drawing);
+  },
+});
+
+chart.drawings.startTool('long_position'); // two clicks: entry, then target
+
+// When the page removes the chart:
+function dispose() {
+  ticket.destroy();
+  lines.destroy();
+  chart.destroy();
+}
+```
 
 ## Custom tools
 

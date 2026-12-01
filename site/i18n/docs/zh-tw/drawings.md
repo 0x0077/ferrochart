@@ -1,4 +1,4 @@
-<!-- source: 58a84755b2 -->
+<!-- source: b0687d445d -->
 # 繪圖工具
 
 繪圖物件是由使用者或程式碼放置在圖表上的物件：趨勢線、矩形、斐波那契工具、部位、型態、文字等。每個繪圖物件都有位於資料空間（時間與價格）的錨點，因此在平移、縮放或調整圖表大小時，它會固定在 K 線上。FerroChart 自行處理建立、選取、拖曳、刪除與復原/重做；你的頁面只需啟用工具，並視需要回應繪圖事件。
@@ -31,7 +31,7 @@ drawings.undo();
 | `paneOf(id)` | 繪圖物件所在窗格的 id |
 | `setAnchors(id, anchors)` | 移動錨點 |
 | `setStyle(id, style)` | 修改部分樣式鍵 |
-| `setParam(id, key, value)` | 設定工具參數（`text`、`levels`） |
+| `setParam(id, key, value)` | 設定工具參數（`text`、`levels`、`quantity`、`currency`） |
 | `select(id)` / `selected` | 選取 |
 | `setVisible(id, visible)` / `isVisible(id)` | 顯示或隱藏 |
 | `setLocked(id, locked)` / `isLocked(id)` | 鎖定以防止拖曳 |
@@ -76,7 +76,7 @@ drawings.undo();
 |---|---|---|
 | `price_range` | 2 | 帶底色的區間，顯示從第一個錨點到第二個錨點的價格變化與百分比變化 |
 | `date_range` | 2 | 帶底色的區間，顯示 K 線數量與持續時間 |
-| `long_position` | 3（點擊 2 次） | 進場（第一個錨點）、目標（第二個）與停損（第三個）。建立時，停損會以進場價為中心與目標對稱。顯示獲利與虧損區域、含價格與百分比的標籤，以及報酬風險比 |
+| `long_position` | 3（點擊 2 次） | 進場（第一個錨點）、目標（第二個）與停損（第三個）。建立時，停損會以進場價為中心與目標對稱。顯示獲利與虧損區域、含價格與百分比的標籤，以及報酬風險比。參數 `quantity` 與 `currency`（請見[圖表交易](#chart-trading)） |
 | `short_position` | 3（點擊 2 次） | 與 `long_position` 相同，百分比以空單計算 |
 
 **斐波那契與江恩**
@@ -193,7 +193,7 @@ interface DrawingData {
 
 遇到未知類型、錨點過少或過多、非有限的價格、未知窗格、無效樣式或無效參數時，`add` 會拋出錯誤且不加入任何東西。從程式碼加入的繪圖物件不會被選取。
 
-`get(id)` 回傳包含所有鍵的儲存格式：`kind`、`anchors`、完整的 `style`，以及含有該類型參數的 `params`（`text` 與 `callout` 為 `text`，斐波那契回撤與延伸為 `levels`）。將它傳給 `add` 即可複製一個繪圖物件：
+`get(id)` 回傳包含所有鍵的儲存格式：`kind`、`anchors`、完整的 `style`，以及含有該類型參數的 `params`（`text` 與 `callout` 為 `text`，斐波那契回撤與延伸為 `levels`，部位若有設定則為 `quantity` 與 `currency`）。將它傳給 `add` 即可複製一個繪圖物件：
 
 ```ts
 const copy = chart.drawings.get(id);
@@ -230,6 +230,8 @@ chart.drawings.setParam(fibId, 'levels', [0, 0.5, 1, 1.618]);
 |---|---|---|
 | `text` | `text`、`callout` | 字串 |
 | `levels` | `fib_retracement`、`fib_extension` | 最多 24 個有限數 |
+| `quantity` | `long_position`、`short_position` | 大於 0 的有限數；預設不設定 |
+| `currency` | `long_position`、`short_position` | 不超過 8 位元組（UTF-8）的字串，寫在金額前；預設為空字串 |
 
 型別錯誤的值會拋出錯誤，且繪圖物件保持不變。樣式與參數的變更會送出 `drawingModified`，並且可以復原。
 
@@ -380,6 +382,122 @@ refresh();
 ```
 
 由按鈕觸發的復原與重做會在下一幀之後送出 `drawingCreated`、`drawingModified` 或 `drawingRemoved`，進而更新按鈕狀態。
+
+## 圖表交易
+
+多單與空單部位可以顯示數量，選用模組 `@ferrochart/core/trading` 則提供下單列與委託單線。這些工具只回報**意圖**，也就是使用者想做什麼。它們不會發出任何網路請求，也不會保存帳戶或憑證。送出委託、簽章與風險檢查都由你的應用程式負責。
+
+### 部位數量
+
+`long_position` 與 `short_position` 接受參數 `quantity` 與 `currency`。設定數量後，目標與停損標籤會顯示百分比與損益金額（價差 × 數量），不再顯示價格；進場標籤則顯示方向、數量與報酬風險比。`currency` 是寫在金額前的貨幣符號。
+
+```ts
+const id = chart.drawings.add({
+  kind: 'long_position',
+  anchors: [
+    { time: Date.UTC(2024, 0, 10), price: 100 },  // entry
+    { time: Date.UTC(2024, 0, 20), price: 106 },  // target
+    { time: Date.UTC(2024, 0, 20), price: 98 },   // stop
+  ],
+  params: { quantity: 250, currency: '$' },
+});
+chart.drawings.setParam(id, 'quantity', 100);
+```
+
+`riskQuantity` 計算從 `entry` 到 `stop` 剛好虧損 `risk` 的數量，並向下取整為 `step`（選填）的倍數。沒有可用數量時傳回 0：價差為零、沒有風險金額，或不足一個 `step`。
+
+```ts
+import { riskQuantity } from '@ferrochart/core/trading';
+
+riskQuantity({ entry: 100, stop: 98, risk: 500, step: 0.1 }); // 250
+```
+
+### 下單列
+
+`createTradeTicket(chart, series, options)` 會在選取的部位旁顯示一列控制項，包含方向、數量、風險金額與下單按鈕。它會插入在畫布之後，因此畫布的父元素應設定定位（`position: relative`）。
+
+| 選項 | 意義 |
+|---|---|
+| `canvas` | 圖表的畫布；必填 |
+| `onPlaceOrder(intent)` | 按下按鈕時呼叫，按鈕會等待傳回的 Promise；若被拒絕，會顯示其錯誤訊息。必填 |
+| `risk` | 觸及停損時虧損的金額；用來計算未設定數量的部位 |
+| `currency` | 繪圖物件上寫在金額前的貨幣符號，最多 8 位元組 |
+| `priceStep` | 意圖中的價格會取整為它的倍數 |
+| `quantityStep` | 數量為它的倍數 |
+| `text` | 下單列的文字，供翻譯使用：`long`、`short`、`quantity`、`risk`、`placeOrder`、`placing`、`failed` |
+
+依風險計算的部位會隨進場價與停損價調整數量，直到使用者輸入數量為止；再輸入風險金額則恢復依風險計算。部位有數量，且目標與停損位於進場價的正確一側時，按鈕才可使用。意圖包含 `side`（`'buy'` 或 `'sell'`）、`entry`、`target`、`stop`、`quantity` 與 `drawing`（部位繪圖物件的 id）。
+
+### 委託單線
+
+`createTradingLines(chart, series, options?)` 管理委託單、持有部位、停利與停損的[價格線](markers.md#price-lines)。`set(line)` 會加入一條線，或取代 `id` 相同的線；`get(id)`、`ids()` 與 `remove(id)` 用於讀取與移除。
+
+| 欄位 | 意義 |
+|---|---|
+| `id` | 自訂 id，字串或數字 |
+| `kind` | `'order'`、`'position'`、`'takeProfit'` 或 `'stopLoss'` |
+| `price` | 價格，必須為有限值 |
+| `quantity` | 顯示在預設標題中 |
+| `title` | 右端的文字；預設為類型與數量 |
+| `color` | 預設為該類型的顏色 |
+| `draggable` | 預設 `true`，持有部位為 `false` |
+
+使用者拖曳一條線並放開後，會呼叫 `onModify({ id, kind, from, price })`。在傳回的 Promise 完成之前，這條線無法再次拖曳。Promise 被拒絕或傳回 `false` 時，線會回到 `from`；`onError(error, id)` 會收到拒絕的原因。期間由你 `set` 或移除的線會保持你設定的狀態。沒有 `onModify` 時，線無法拖曳。`priceStep` 會將拖曳的價格取整。
+
+### 範例：從部位到委託單
+
+請在 `chart.destroy()` 之前，對下單列與委託單線呼叫 `destroy()`。
+
+```ts
+import { FerroChart } from '@ferrochart/core';
+import { createTradeTicket, createTradingLines } from '@ferrochart/core/trading';
+
+const canvas = document.getElementById('chart') as HTMLCanvasElement;
+const chart = await FerroChart.create(canvas);
+const candles = chart.addCandlestickSeries();
+candles.setData(bars); // your OHLC columns
+
+// Your own code: your server checks, signs and sends the order.
+async function send(path: string, body: object): Promise<void> {
+  const r = await fetch(path, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  if (!r.ok) throw new Error(`refused: ${r.status}`);
+}
+
+const lines = createTradingLines(chart, candles, {
+  priceStep: 0.5,
+  onModify: ({ id, price }) => send('/orders/modify', { id, price }),
+  onError: (e, id) => console.warn(`${id} not changed`, e),
+});
+
+const ticket = createTradeTicket(chart, candles, {
+  canvas,
+  risk: 500,
+  currency: '$',
+  priceStep: 0.5,
+  quantityStep: 0.001,
+  async onPlaceOrder(intent) {
+    await send('/orders', intent);
+    const { entry, target, stop, quantity, drawing } = intent;
+    lines.set({ id: 'entry', kind: 'order', price: entry, quantity });
+    lines.set({ id: 'tp', kind: 'takeProfit', price: target, quantity });
+    lines.set({ id: 'sl', kind: 'stopLoss', price: stop, quantity });
+    chart.drawings.remove(drawing);
+  },
+});
+
+chart.drawings.startTool('long_position'); // two clicks: entry, then target
+
+// When the page removes the chart:
+function dispose() {
+  ticket.destroy();
+  lines.destroy();
+  chart.destroy();
+}
+```
 
 ## 自訂工具
 

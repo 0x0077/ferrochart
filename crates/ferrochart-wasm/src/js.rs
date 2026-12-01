@@ -320,6 +320,14 @@ pub(crate) fn price_line_options(
     if let Some(t) = opt_string(o, "title")? {
         opts.title = t;
     }
+    if let Some(b) = opt_bool(o, "draggable")? {
+        opts.draggable = b;
+    }
+    if get(o, "priceStep").is_null() {
+        opts.price_step = None;
+    } else if let Some(s) = opt_f64(o, "priceStep")? {
+        opts.price_step = Some(s);
+    }
     Ok(opts)
 }
 
@@ -335,6 +343,12 @@ pub(crate) fn price_line_options_js(o: &PriceLineOptions) -> JsValue {
     );
     set(&js, "axisLabelVisible", &o.axis_label_visible.into());
     set(&js, "title", &JsValue::from_str(&o.title));
+    set(&js, "draggable", &o.draggable.into());
+    set(
+        &js,
+        "priceStep",
+        &o.price_step.map_or(JsValue::NULL, JsValue::from_f64),
+    );
     js.into()
 }
 

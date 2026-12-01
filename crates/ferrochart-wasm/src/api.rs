@@ -126,6 +126,10 @@ export interface PriceLineOptions {
   axisLabelVisible?: boolean;
   /** Text above the line at the right edge of the plot; empty (default) for none. */
   title?: string;
+  /** Let the user drag the line up and down (`priceLineDrag` event). Default `false`. */
+  draggable?: boolean;
+  /** Dragged prices are rounded to a multiple of this (> 0); `null` (default) does not round. */
+  priceStep?: number | null;
 }
 
 export interface Marker {
@@ -1189,6 +1193,27 @@ impl Series {
         })
     }
 
+    /// y of `price` (CSS px from the canvas' top edge) in the last frame,
+    /// `null` before it or if the price has no place on the scale. It may be
+    /// outside the plot.
+    #[wasm_bindgen(js_name = priceToCoordinate, unchecked_return_type = "number | null")]
+    pub fn price_to_coordinate(&self, price: f64) -> Result<JsValue, JsError> {
+        self.with_chart(|c| {
+            number_or_null(
+                c.price_to_coordinate(self.id, price)
+                    .map(|y| f64::from(y.0)),
+            )
+        })
+    }
+
+    /// Price at y (CSS px from the canvas' top edge) in the last frame,
+    /// `null` before it.
+    #[wasm_bindgen(js_name = coordinateToPrice, unchecked_return_type = "number | null")]
+    pub fn coordinate_to_price(&self, y: f64) -> Result<JsValue, JsError> {
+        let y = ferrochart_core::geom::Css(y as f32);
+        self.with_chart(|c| number_or_null(c.coordinate_to_price(self.id, y)))
+    }
+
     /// Adds a horizontal line at a price of this series.
     ///
     /// @param {PriceLineOptions} options
@@ -1276,6 +1301,12 @@ pub struct PriceLine {
 
 #[wasm_bindgen]
 impl PriceLine {
+    /// Id of the line, unique within its chart (`priceLineDrag` events).
+    #[wasm_bindgen(getter)]
+    pub fn id(&self) -> u32 {
+        self.id.0
+    }
+
     /// Current options.
     #[wasm_bindgen(unchecked_return_type = "Required<PriceLineOptions>")]
     pub fn options(&self) -> Result<JsValue, JsError> {

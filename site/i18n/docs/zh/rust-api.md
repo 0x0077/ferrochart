@@ -1,4 +1,4 @@
-<!-- source: f3b74de278 -->
+<!-- source: f2ff59d1bb -->
 # Rust API
 
 API 文档由 rustdoc 生成。在本地生成：
@@ -35,6 +35,7 @@ cargo doc --workspace --exclude ferrochart-py --no-deps --open
 - **热路径零分配。** 预热之后，平移、缩放、移动十字光标（`build_frame`）以及
   `update_last` 都不会分配内存；测试用计数分配器来断言这一点。
 - **带类型的坐标。** `Css` 和 `Px`（以及基于它们构建的点、尺寸和矩形类型）将 CSS
-  像素与设备像素区分开；设备像素比传给 `Chart::resize`。
+  像素与设备像素区分开；设备像素比传给 `Chart::resize`。`Chart::price_to_coordinate`
+  和 `coordinate_to_price` 在系列的价格与 `Css` 之间转换。
 - **核心保持纯粹。** `ferrochart-core` 除标准库外没有其他依赖（唯一允许的是
   `smallvec`）：不依赖 GPU、窗口、字体、时间或异步库，也没有 `unsafe`。

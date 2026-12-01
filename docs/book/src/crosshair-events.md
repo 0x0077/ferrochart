@@ -103,6 +103,7 @@ chart.destroy();
 | `drawingSync` | `{}` | The chart has drawing sync operations waiting to be taken |
 | `warning` | `ChartWarning` | The chart adjusted something on its own |
 | `markerHover` | `MarkerHoverEvent \| null` | The pointer moved onto a marker or a "+k" badge, or off it |
+| `priceLineDrag` | `PriceLineDragEvent` | The user drags a draggable price line |
 
 ### click
 
@@ -118,6 +119,7 @@ interface ClickEvent {
 }
 
 type ClickTarget =
+  | { type: 'priceLine'; id: number }
   | { type: 'drawing'; id: number }
   | { type: 'marker'; series: Series; index: number; id: number; marker: Marker }
   | { type: 'markerOverflow'; series: Series; first: number; count: number; id: number; bars: { from: number; to: number }; marker: Marker }
@@ -130,9 +132,12 @@ sent while a drawing is being created.
 
 `target` is what was under the pointer, checked in this order:
 
-1. **A drawing** (its body or one of its handles): `{ type: 'drawing', id }`.
+1. **A draggable price line**: `{ type: 'priceLine', id }`, where `id` is the
+   `PriceLine`'s. Only a drawing's handle comes before it. Lines that cannot
+   be dragged are not targets.
+2. **A drawing** (its body or one of its handles): `{ type: 'drawing', id }`.
    Pressing a drawing also selects it.
-2. **A marker**: `{ type: 'marker', series, index, id, marker }`, where
+3. **A marker**: `{ type: 'marker', series, index, id, marker }`, where
    `index` is the position in the time-sorted `series.markers()`, `id` is
    your marker id (0 if absent), and `marker` is the original object passed
    to `setMarkers`, including your custom fields. A "+k" badge from folding
@@ -143,10 +148,10 @@ sent while a drawing is being created.
    Hidden markers need not be contiguous in the sorted list. Prefer
    `id`/`marker` for your own data; see [Marker data](markers.md#your-own-data-on-a-marker)
    and [Clustering](markers.md#clustering-across-bars).
-3. **A series**: `{ type: 'series', series }` when the pointer is on a
+4. **A series**: `{ type: 'series', series }` when the pointer is on a
    candle's body or wick, within 4 CSS px of a line, inside a histogram bar or
    on a dot. With overlapping series, the one added last wins.
-4. `null` for empty space.
+5. `null` for empty space.
 
 The `Series` objects in a target are new handles to existing series. Compare
 them by `id`, not with `===`:
@@ -308,6 +313,25 @@ pointer is found when a frame is drawn, so the event comes at most once per
 frame; drawings are not considered, and while the intro animation plays no
 marker counts as hovered. Use it for tooltips over avatars or badges (see
 [Markers](markers.md)).
+
+### priceLineDrag
+
+```ts
+interface PriceLineDragEvent {
+  id: number;             // PriceLine.id
+  phase: 'moving' | 'dropped' | 'cancelled';
+  from: number;           // the price before the drag
+  price: number;          // the price now
+}
+```
+
+Sent while the user drags a price line created with `draggable: true`.
+`'moving'` comes at most once per frame, and the line's options do not change
+yet. `'dropped'` means the line was released and its options hold the new price;
+to refuse it, set `from` again with `applyOptions`. `'cancelled'` (Escape, a
+cancelled pointer, or released at the old price) leaves the old price, and
+`price` equals `from`. A press that does not move the line sends a `click`
+instead. See [Price lines](markers.md#price-lines).
 
 ## Example: a legend that follows the crosshair
 

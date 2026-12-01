@@ -59,6 +59,8 @@ const RETRACEMENT: [f64; 7] = [0.0, 0.236, 0.382, 0.5, 0.618, 0.786, 1.0];
 const EXTENSION: [f64; 8] = [0.0, 0.382, 0.618, 1.0, 1.272, 1.618, 2.0, 2.618];
 /// At most this many levels.
 const MAX_LEVELS: usize = 24;
+/// Longest currency sign of a position (bytes).
+const MAX_CURRENCY: usize = 8;
 /// Segments of an ellipse.
 const ELLIPSE_SEGMENTS: usize = 64;
 /// Profit and loss areas of positions.
@@ -111,8 +113,11 @@ struct Builtin {
     shape: Shape,
     anchors: Vec<Anchor>,
     style: DrawingStyle,
+    /// The text of a text; the currency sign of a position.
     text: String,
     levels: Vec<f64>,
+    /// Units of a position, for its profit and loss labels.
+    quantity: Option<f64>,
 }
 
 /// Factory of the built-in kinds.
@@ -145,7 +150,25 @@ pub(crate) fn builtin(data: &DrawingData) -> Result<Box<dyn DrawingTool>> {
         (Shape::Text, Some(Param::Text(s))) => s.clone(),
         (Shape::Text, Some(_)) => return Err(Error::InvalidArgument("text must be a text")),
         (Shape::Text, None) => "Text".into(),
+        (Shape::Position { .. }, Some(_) | None) => match data.param("currency") {
+            Some(Param::Text(s)) if s.len() <= MAX_CURRENCY => s.clone(),
+            Some(_) => {
+                return Err(Error::InvalidArgument(
+                    "currency must be a text of at most 8 bytes",
+                ));
+            }
+            None => String::new(),
+        },
         _ => String::new(),
+    };
+    let quantity = match (shape, data.param("quantity")) {
+        (Shape::Position { .. }, Some(Param::Number(q))) if q.is_finite() && *q > 0.0 => Some(*q),
+        (Shape::Position { .. }, Some(_)) => {
+            return Err(Error::InvalidArgument(
+                "quantity must be a finite number above 0",
+            ));
+        }
+        _ => None,
     };
     Ok(Box::new(Builtin {
         kind: FIRST_KINDS[k],
@@ -154,6 +177,7 @@ pub(crate) fn builtin(data: &DrawingData) -> Result<Box<dyn DrawingTool>> {
         style: data.style,
         text,
         levels,
+        quantity,
     }))
 }
 
@@ -435,9 +459,21 @@ impl Builtin {
         };
         for (name, a, y, color) in [("Target", t, yt, PROFIT), ("Stop", s, ys, LOSS)] {
             let mut label = StackStr::<64>::new();
-            let _ = write!(label, "{name} ");
-            ctx.write_price(&mut label, a.price);
-            let _ = write!(label, " ({:+.2}%)", pct(a.price));
+            if let Some(q) = self.quantity {
+                let pnl = sign * (a.price - e.price) * q;
+                let minus = if pnl < 0.0 { '-' } else { '+' };
+                let _ = write!(
+                    label,
+                    "{:+.2}% {minus}{}{:.2}",
+                    pct(a.price),
+                    self.text,
+                    pnl.abs()
+                );
+            } else {
+                let _ = write!(label, "{name} ");
+                ctx.write_price(&mut label, a.price);
+                let _ = write!(label, " ({:+.2}%)", pct(a.price));
+            }
             let pos = PointPx {
                 x: xc,
                 y: inside(y),
@@ -449,8 +485,14 @@ impl Builtin {
             );
         }
         let risk = (e.price - s.price).abs();
-        let mut ratio = StackStr::<32>::new();
-        if risk > 0.0 {
+        let mut ratio = StackStr::<64>::new();
+        if let Some(q) = self.quantity {
+            let side = if long { "Long" } else { "Short" };
+            let _ = write!(ratio, "{side} {q}");
+            if risk > 0.0 {
+                let _ = write!(ratio, "  R:R {:.2}", (t.price - e.price).abs() / risk);
+            }
+        } else if risk > 0.0 {
             let _ = write!(ratio, "R/R {:.2}", (t.price - e.price).abs() / risk);
         }
         if !ratio.as_str().is_empty() {
@@ -550,6 +592,14 @@ impl DrawingTool for Builtin {
         }
         if is_fib(self.shape) {
             d.set("levels", Param::Numbers(self.levels.clone()));
+        }
+        if matches!(self.shape, Shape::Position { .. }) {
+            if let Some(q) = self.quantity {
+                d.set("quantity", Param::Number(q));
+            }
+            if !self.text.is_empty() {
+                d.set("currency", Param::Text(self.text.clone()));
+            }
         }
         d
     }
@@ -904,6 +954,30 @@ mod tests {
                 price: 95.0
             }
         );
+    }
+
+    #[test]
+    fn positions_keep_quantity_and_currency() {
+        let make = |q: Param, c: Param| {
+            let mut d = DrawingData::new("short_position", Vec::new());
+            d.set("quantity", q);
+            d.set("currency", c);
+            builtin(&d)
+        };
+        let text = |s: &str| Param::Text(s.into());
+        let p = make(Param::Number(0.82), text("$")).unwrap_or_else(|_| panic!("position"));
+        let d = p.save();
+        assert_eq!(d.param("quantity"), Some(&Param::Number(0.82)));
+        assert_eq!(d.param("currency"), Some(&text("$")));
+        let plain = builtin(&DrawingData::new("long_position", Vec::new()))
+            .unwrap_or_else(|_| panic!("position"));
+        assert!(plain.save().params.is_empty());
+        for q in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            assert!(make(Param::Number(q), text("$")).is_err());
+        }
+        assert!(make(text("1"), text("$")).is_err());
+        assert!(make(Param::Number(1.0), text("123456789")).is_err());
+        assert!(make(Param::Number(1.0), Param::Number(1.0)).is_err());
     }
 
     #[test]
