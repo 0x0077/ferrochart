@@ -145,6 +145,10 @@ effect. `LineStyle.LargeDashed` draws dashed, `LineStyle.SparseDotted` dotted;
   instead.
 - `chart.priceScale(id)` with an id other than `'right'` logs a warning and
   returns the right scale.
+- `series.priceToCoordinate` and `series.coordinateToPrice` use the last
+  frame and return `null` before the first one. As with the crosshair
+  `point`, y is measured from the canvas' top edge, so in a pane below the
+  first it includes the panes above.
 
 **Time**
 
@@ -172,8 +176,6 @@ effect. `LineStyle.LargeDashed` draws dashed, `LineStyle.SparseDotted` dotted;
 
 - `subscribeClick` is a no-op and logs a warning. Use the native `click`
   event through `chart.ferrochart` instead.
-- `series.priceToCoordinate` and `series.coordinateToPrice` return `null` and
-  log a warning.
 - Custom series, series primitives and pane primitives. See
   [Plugins](plugins.md) for FerroChart's own extensions.
 - `scrollToPosition(position, animated)` ignores `animated`.

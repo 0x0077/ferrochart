@@ -357,9 +357,9 @@ export function Viewer({ request, onClosed }: { request: OpenRequest | null; onC
         data-shell={shell ? 'on' : 'off'}
         data-motion={motion}
         data-all={all ? 'on' : 'off'}
-        className="panel absolute inset-0 grid grid-cols-1 grid-rows-[auto_auto_minmax(320px,1fr)] gap-x-5 gap-y-3 overflow-y-auto border-line bg-glass p-4 shadow-[0_60px_120px_-40px_rgb(13_15_20/0.35)] backdrop-blur-xl tab:inset-[clamp(8px,1.8vw,24px)] tab:grid-cols-[200px_minmax(0,1fr)] tab:grid-rows-[auto_minmax(0,1fr)] tab:gap-y-0 tab:overflow-visible tab:rounded-[26px] tab:border tab:p-6 tab:pb-5 desk:grid-cols-[248px_minmax(0,1fr)]"
+        className="panel absolute inset-0 grid grid-cols-1 grid-rows-[auto_auto_minmax(clamp(320px,75dvh,480px),1fr)] gap-x-5 gap-y-3 overflow-y-auto border-line bg-glass p-4 shadow-[0_60px_120px_-40px_rgb(13_15_20/0.35)] backdrop-blur-xl tab:inset-[clamp(8px,1.8vw,24px)] tab:grid-cols-[200px_minmax(0,1fr)] tab:grid-rows-[auto_minmax(0,1fr)] tab:gap-y-0 tab:overflow-visible tab:rounded-[26px] tab:border tab:p-6 tab:pb-5 desk:grid-cols-[248px_minmax(0,1fr)]"
       >
-        <aside className="shell-rail flex min-h-0 flex-col tab:row-span-2">
+        <aside className="shell-rail flex flex-col tab:row-span-2 tab:min-h-0">
           <div className="px-1 pt-1 pb-3">
             <span className="font-mono text-xs font-medium accent-ink">
               {cat.kicker} · {fmt(t.viewer.charts, { n: cat.demos.length })}

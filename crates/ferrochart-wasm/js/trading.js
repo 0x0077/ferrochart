@@ -32,6 +32,9 @@ const TEXT = {
   placeOrder: 'Place order', placing: 'Placing…', failed: 'Order failed',
 };
 
+/** Canvases narrower than this (CSS px) have the ticket docked, not floating. */
+const DOCK_BELOW = 480;
+
 function el(tag, style, parent) {
   const e = document.createElement(tag);
   Object.assign(e.style, style);
@@ -39,8 +42,8 @@ function el(tag, style, parent) {
   return e;
 }
 
-/** A bar beside the selected long/short position: side, quantity, risk and a
- * Place order button. */
+/** A card beside the selected long/short position: side, quantity, risk and a
+ * Place order button. On a narrow canvas it is docked under the chart. */
 export function createTradeTicket(chart, series, options) {
   const { canvas, onPlaceOrder, priceStep, quantityStep, currency = '' } = options ?? {};
   if (!(canvas instanceof HTMLCanvasElement)) throw new TypeError("'canvas' must be the chart's canvas");
@@ -56,33 +59,49 @@ export function createTradeTicket(chart, series, options) {
   let destroyed = false;
 
   const box = el('div', {
-    position: 'absolute', left: '0', top: '0', display: 'none', gap: '6px', alignItems: 'center',
-    padding: '6px 8px', borderRadius: '6px', zIndex: '3', whiteSpace: 'nowrap',
-    font: '12px system-ui, sans-serif', color: '#d1d4dc', background: '#1e222d',
-    border: '1px solid #363a45', boxShadow: '0 2px 8px rgba(0, 0, 0, .35)',
+    position: 'absolute', left: '0', top: '0', display: 'none', flexDirection: 'column', gap: '8px',
+    width: '216px', padding: '10px', borderRadius: '8px', zIndex: '3', boxSizing: 'border-box',
+    font: '12px system-ui, sans-serif', color: '#d1d4dc', background: 'rgba(30, 34, 45, .96)',
+    border: '1px solid #363a45', boxShadow: '0 6px 20px rgba(0, 0, 0, .45)',
   });
   box.className = 'ferrochart-ticket';
-  const side = el('strong', {}, box);
-  const field = (label) => {
-    const l = el('label', { display: 'flex', gap: '4px', alignItems: 'center' }, box);
+  const head = el('div', { display: 'flex', alignItems: 'center', gap: '8px' }, box);
+  const body = el('div', { display: 'flex', flexDirection: 'column', gap: '8px' }, box);
+  const side = el('strong', {
+    padding: '2px 8px', borderRadius: '4px', fontSize: '11px', letterSpacing: '.04em', textTransform: 'uppercase',
+  }, head);
+  const prices = el('span', {
+    marginLeft: 'auto', color: '#8b93a7', fontVariantNumeric: 'tabular-nums', overflow: 'hidden', textOverflow: 'ellipsis',
+  }, head);
+  const fields = el('div', { display: 'flex', gap: '8px', flex: '1', minWidth: '0' }, body);
+  const field = (label, prefix) => {
+    const l = el('label', { display: 'flex', flexDirection: 'column', gap: '4px', flex: '1', minWidth: '0', color: '#8b93a7' }, fields);
     l.append(label);
-    const i = el('input', {
-      width: '76px', font: 'inherit', color: 'inherit', background: '#131722',
-      border: '1px solid #363a45', borderRadius: '4px', padding: '3px 5px',
+    const wrap = el('span', {
+      display: 'flex', alignItems: 'center', gap: '2px', background: '#131722', border: '1px solid #363a45',
+      borderRadius: '5px', padding: '0 6px', color: '#d1d4dc',
     }, l);
+    const sign = el('span', { color: '#8b93a7' }, wrap);
+    sign.textContent = prefix;
+    const i = el('input', {
+      width: '100%', minWidth: '0', font: 'inherit', fontVariantNumeric: 'tabular-nums', color: 'inherit',
+      background: 'transparent', border: '0', outline: 'none', padding: '5px 0',
+    }, wrap);
+    i.addEventListener('focus', () => { wrap.style.borderColor = '#2962ff'; });
+    i.addEventListener('blur', () => { wrap.style.borderColor = '#363a45'; });
     i.type = 'number';
     i.min = '0';
     i.step = 'any';
     return i;
   };
-  const qtyInput = field(text.quantity);
-  const riskInput = field(text.risk);
+  const qtyInput = field(text.quantity, '');
+  const riskInput = field(text.risk, currency);
   const button = el('button', {
-    font: 'inherit', fontWeight: '600', color: '#fff', border: '0', borderRadius: '4px',
-    padding: '5px 10px', cursor: 'pointer',
-  }, box);
+    font: 'inherit', fontSize: '13px', fontWeight: '600', color: '#fff', border: '0', borderRadius: '5px',
+    padding: '8px 10px', cursor: 'pointer', width: '100%',
+  }, body);
   button.type = 'button';
-  const error = el('span', { color: '#ef5350', maxWidth: '220px', overflow: 'hidden', textOverflow: 'ellipsis' }, box);
+  const error = el('span', { color: '#ef5350', overflowWrap: 'anywhere' }, box);
   error.setAttribute('role', 'alert');
   canvas.after(box);
 
@@ -117,23 +136,55 @@ export function createTradeTicket(chart, series, options) {
     s.key = key;
   }
 
-  const amount = (v) => (positive(v) ? String(clean(Number(v.toPrecision(6)))) : '');
+  /** An amount of money: at most two decimals. */
+  const amount = (v) => (positive(v) ? String(Math.round(v * 100) / 100) : '');
 
   function draw() {
     const p = read(shown);
     if (!p) return hide();
+    const color = p.long ? '#26a69a' : '#ef5350';
     side.textContent = p.long ? text.long : text.short;
-    side.style.color = p.long ? '#26a69a' : '#ef5350';
-    button.style.background = side.style.color;
+    side.style.color = color;
+    side.style.background = p.long ? 'rgba(38, 166, 154, .16)' : 'rgba(239, 83, 80, .16)';
+    const rr = Math.abs(p.target - p.entry) / Math.abs(p.entry - p.stop);
+    prices.textContent = Number.isFinite(rr) ? `${p.entry} · R:R ${rr.toFixed(2)}` : String(p.entry);
+    button.style.background = color;
     if (document.activeElement !== qtyInput) qtyInput.value = positive(p.quantity) ? String(p.quantity) : '';
     if (document.activeElement !== riskInput) riskInput.value = amount(p.quantity * Math.abs(p.entry - p.stop));
     button.disabled = busy || !p.valid || !positive(p.quantity);
     button.style.opacity = button.disabled ? '0.5' : '1';
+    button.style.cursor = button.disabled ? 'default' : 'pointer';
     button.textContent = busy ? text.placing : text.placeOrder;
+    error.style.display = error.textContent ? '' : 'none';
     place(p);
   }
 
+  let docked = null;
+
+  /** One row over the canvas' width, or a card. */
+  function dock(on) {
+    if (docked === on) return;
+    docked = on;
+    Object.assign(body.style, { flexDirection: on ? 'row' : 'column', alignItems: on ? 'flex-end' : 'stretch' });
+    Object.assign(button.style, { width: on ? 'auto' : '100%', whiteSpace: 'nowrap', minHeight: on ? '34px' : '' });
+    if (!on) box.style.width = '216px';
+    // Phones zoom the page into fields with smaller text.
+    for (const i of [qtyInput, riskInput]) i.style.fontSize = on ? '16px' : 'inherit';
+  }
+
+  /** Under the canvas if its parent has room there, else over its bottom. */
+  function placeDocked() {
+    box.style.width = `${canvas.clientWidth}px`;
+    const bottom = canvas.offsetTop + canvas.clientHeight;
+    const room = (box.offsetParent?.clientHeight ?? 0) - bottom;
+    const top = room >= box.offsetHeight ? bottom : bottom - box.offsetHeight;
+    box.style.transform = `translate(${canvas.offsetLeft}px, ${top}px)`;
+    box.style.visibility = 'visible';
+  }
+
   function place(p) {
+    dock(canvas.clientWidth < DOCK_BELOW);
+    if (docked) return placeDocked();
     const ys = [p.target, p.stop].map((v) => series.priceToCoordinate(v));
     if (ys.some((y) => y === null)) {
       box.style.visibility = 'hidden';

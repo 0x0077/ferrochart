@@ -1,4 +1,4 @@
-<!-- source: 2b4219641f -->
+<!-- source: 7950cdb195 -->
 # lightweight-charts에서 마이그레이션
 
 lightweight-charts용으로 작성한 코드를 FerroChart로 옮기는 방법은 두 가지입니다.
@@ -142,6 +142,10 @@ console.log(chart.timeScale().getVisibleLogicalRange());
   패널 하단에 그려집니다.
 - `'right'`가 아닌 id로 `chart.priceScale(id)`를 호출하면 경고가 기록되고
   오른쪽 축이 반환됩니다.
+- `series.priceToCoordinate`와 `series.coordinateToPrice`는 최근 프레임을
+  기준으로 변환하며, 첫 프레임 전에는 `null`을 반환합니다. 크로스헤어의
+  `point`와 마찬가지로 y는 canvas 위쪽 가장자리부터 재므로, 첫 번째 패널
+  아래의 패널에서는 위에 있는 패널들의 높이가 포함됩니다.
 
 **시간**
 
@@ -170,8 +174,6 @@ console.log(chart.timeScale().getVisibleLogicalRange());
 
 - `subscribeClick`은 아무 동작도 하지 않고 경고를 기록합니다. 대신
   `chart.ferrochart`를 통해 네이티브 `click` 이벤트를 사용하십시오.
-- `series.priceToCoordinate`와 `series.coordinateToPrice`는 `null`을 반환하고
-  경고를 기록합니다.
 - 커스텀 시리즈, 시리즈 프리미티브, 패널 프리미티브. FerroChart 자체의 확장
   기능은 [플러그인](plugins.md)을 참고하십시오.
 - `scrollToPosition(position, animated)`는 `animated`를 무시합니다.

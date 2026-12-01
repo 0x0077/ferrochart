@@ -1,4 +1,4 @@
-<!-- source: b0687d445d -->
+<!-- source: ff7282c81f -->
 # 드로잉 도구
 
 드로잉은 사용자나 코드가 차트 위에 배치하는 객체입니다. 추세선, 사각형, 피보나치
@@ -482,8 +482,10 @@ riskQuantity({ entry: 100, stop: 98, risk: 500, step: 0.1 }); // 250
 ### 주문 티켓
 
 `createTradeTicket(chart, series, options)`은 선택된 포지션 옆에 방향, 수량, 위험
-금액, 주문 버튼이 있는 바를 표시합니다. 바는 캔버스 뒤에 삽입되므로 캔버스의 부모
-요소에 위치를 지정해야 합니다(`position: relative`).
+금액, 주문 버튼이 있는 카드를 표시합니다. 카드는 캔버스 뒤에 삽입되므로 캔버스의
+부모 요소에 위치를 지정해야 합니다(`position: relative`). 캔버스 너비가 480 CSS
+픽셀보다 작으면, 부모 요소의 캔버스 아래에 공간(약 96픽셀)이 있을 때 카드가 캔버스
+아래에 고정되고, 없으면 캔버스 하단을 덮습니다.
 
 | 옵션 | 의미 |
 |---|---|
@@ -493,7 +495,7 @@ riskQuantity({ entry: 100, stop: 98, risk: 500, step: 0.1 }); // 250
 | `currency` | 드로잉의 금액 앞에 표시되는 기호, 최대 8바이트 |
 | `priceStep` | 의도의 가격을 이 값의 배수로 반올림 |
 | `quantityStep` | 수량은 이 값의 배수 |
-| `text` | 바의 문구(번역용): `long`, `short`, `quantity`, `risk`, `placeOrder`, `placing`, `failed` |
+| `text` | 카드의 문구(번역용): `long`, `short`, `quantity`, `risk`, `placeOrder`, `placing`, `failed` |
 
 위험 금액으로 정한 수량은 사용자가 수량을 입력할 때까지 진입가와 손절가를 따라
 바뀝니다. 위험 금액을 입력하면 다시 위험 금액으로 정해집니다. 포지션에 수량이 있고

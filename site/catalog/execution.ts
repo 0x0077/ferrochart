@@ -23,17 +23,53 @@ ${bars({ interval: '15m', count: 600 })}
 const candles = chart.addCandlestickSeries();
 candles.setData(bars);
 const n = bars.time.length, entry = bars.close[n - 1];
-chart.setVisibleLogicalRange(n - 110, n + 40);
-// Room below the bars for the stop and the order bar.
-chart.applyPriceScaleOptions({ margins: { top: 0.12, bottom: 0.32 } });
-
 // Paper trading: the order "fills" in this page and goes nowhere else. A real
 // page sends the intent to its own server here.
-const note = document.createElement('div');
-note.style.cssText = 'position:absolute;left:14px;top:12px;font:500 12px system-ui;color:#8b93a7;pointer-events:none';
-const say = (text) => { note.textContent = \`Paper trading, no exchange connected. \${text}\`; };
-say('Drag the position, then Place order.');
-canvas.after(note);
+const ui = (tag, css, parent = canvas.parentElement) => {
+  const e = document.createElement(tag);
+  e.style.cssText = css;
+  parent.append(e);
+  return e;
+};
+const BTN = 'font:600 12px system-ui;color:#fff;border:0;border-radius:5px;padding:7px 14px;cursor:pointer;white-space:nowrap;pointer-events:auto';
+const bar = ui('div', 'position:absolute;left:12px;top:10px;right:84px;display:flex;flex-wrap:wrap;gap:8px;align-items:center;z-index:2;pointer-events:none');
+const buy = ui('button', BTN + ';background:#26a69a', bar);
+const sell = ui('button', BTN + ';background:#ef5350', bar);
+buy.textContent = 'Buy / Long';
+sell.textContent = 'Sell / Short';
+const note = ui('span', 'font:500 12px system-ui;color:#8b93a7;margin-left:4px', bar);
+const say = (text) => { note.textContent = \`Paper trading · \${text}\`; };
+
+// The panel of the filled position, with a Close button.
+const panel = ui('div', 'margin-left:auto;display:none;gap:10px;align-items:center;white-space:nowrap;' +
+  'padding:4px 5px 4px 12px;border-radius:8px;background:rgba(30,34,45,.96);border:1px solid #363a45;' +
+  'font:12px system-ui;color:#d1d4dc;font-variant-numeric:tabular-nums', bar);
+const info = ui('span', '', panel);
+const close = ui('button', BTN + ';background:#363a45;padding:5px 10px', panel);
+close.textContent = 'Close position';
+
+// Wide: controls over the chart, with room below the bars for the ticket.
+// Narrow (phones): the chart leaves a strip above it for the buttons and one
+// below it, where the ticket docks and the position panel goes.
+const host = canvas.parentElement, css = canvas.style.cssText;
+let narrow = null;
+function layout() {
+  const now = host.clientWidth < 480;
+  if (now === narrow) return;
+  narrow = now;
+  canvas.style.cssText = css + (now ? ';margin-top:76px;height:calc(100% - 172px)' : '');
+  chart.setVisibleLogicalRange(n - (now ? 30 : 110), n + (now ? 34 : 40));
+  chart.applyPriceScaleOptions({ margins: now ? { top: 0.06, bottom: 0.34 } : { top: 0.12, bottom: 0.32 } });
+  bar.style.right = now ? '12px' : '84px';
+  note.style.flexBasis = now ? '100%' : 'auto';
+  (now ? host : bar).append(panel);
+  Object.assign(panel.style, now
+    ? { position: 'absolute', left: '12px', right: '12px', bottom: '24px', justifyContent: 'space-between' }
+    : { position: 'static', justifyContent: 'flex-start' });
+}
+layout();
+const resized = new ResizeObserver(layout);
+resized.observe(host);
 
 // The lines of what was placed; drag TP or SL to change it.
 let position = null;
@@ -41,26 +77,49 @@ const lines = createTradingLines(chart, candles, {
   priceStep: 0.5,
   async onModify({ kind, price }) {
     await new Promise((r) => setTimeout(r, 300)); // the server's answer
+    if (!position) return false; // closed meanwhile
     const above = price > position.entry;
     if ((kind === 'takeProfit') !== (above === (position.side === 'buy'))) throw new Error('refused: wrong side of the entry');
+    position[kind === 'takeProfit' ? 'target' : 'stop'] = price;
     say(\`\${kind === 'takeProfit' ? 'Take profit' : 'Stop'} moved to \${price}.\`);
   },
   onError: (e) => say(\`Change \${e.message}; the line went back.\`),
 });
 
-// A long position to start with; users draw theirs with
+// Buy and Sell open a position at the market price, 2% target and 1% stop;
+// drag its handles to adjust. Users can also draw one with
 // chart.drawings.startTool('long_position' or 'short_position').
 const until = bars.time[n - 1] + 25 * 15 * 60_000;
-chart.drawings.select(chart.drawings.add({ kind: 'long_position', anchors: [
-  { time: bars.time[n - 1], price: entry },
-  { time: until, price: entry * 1.02 },
-  { time: until, price: entry * 0.99 },
-] }));
+function open(long) {
+  for (const id of chart.drawings.ids()) if (chart.drawings.get(id)?.kind.endsWith('_position')) chart.drawings.remove(id);
+  const k = long ? 1 : -1;
+  chart.drawings.select(chart.drawings.add({ kind: long ? 'long_position' : 'short_position', anchors: [
+    { time: bars.time[n - 1], price: entry },
+    { time: until, price: entry * (1 + 0.02 * k) },
+    { time: until, price: entry * (1 - 0.01 * k) },
+  ] }));
+  say('Adjust the target and stop, then Place order.');
+}
+buy.onclick = () => open(true);
+sell.onclick = () => open(false);
+// One position at a time: Buy and Sell wait until it is closed.
+const holding = (on) => {
+  for (const b of [buy, sell]) { b.disabled = on; b.style.opacity = on ? '0.4' : '1'; b.style.cursor = on ? 'default' : 'pointer'; }
+  panel.style.display = on ? 'flex' : 'none';
+};
+close.onclick = () => {
+  for (const id of lines.ids()) lines.remove(id);
+  position = null;
+  holding(false);
+  say('Position closed. Buy or Sell to open another.');
+};
+open(true);
 
-// The bar beside the selected position: quantity from the amount at risk.
+// The ticket beside the selected position: quantity from the amount at risk.
 const ticket = createTradeTicket(chart, candles, {
   canvas, risk: 500, currency: '$', priceStep: 0.5, quantityStep: 0.001,
   async onPlaceOrder(intent) {
+    buy.disabled = sell.disabled = true; // until the answer
     await new Promise((r) => setTimeout(r, 400));
     position = intent;
     const { entry, target, stop, quantity, side } = intent;
@@ -68,12 +127,14 @@ const ticket = createTradeTicket(chart, candles, {
     lines.set({ id: 'tp', kind: 'takeProfit', price: target, quantity });
     lines.set({ id: 'sl', kind: 'stopLoss', price: stop, quantity });
     chart.drawings.remove(intent.drawing);
-    say('Filled. Drag TP or SL.');
+    info.innerHTML = \`<b style="color:\${side === 'buy' ? '#26a69a' : '#ef5350'}">\${side === 'buy' ? 'LONG' : 'SHORT'}</b> \${quantity} @ \${entry}\`;
+    holding(true);
+    say('Filled. Drag TP or SL on the chart.');
   },
 });
 
 // The page calls this before it destroys the chart.
-const stop = () => { ticket.destroy(); lines.destroy(); };`,
+const stop = () => { resized.disconnect(); ticket.destroy(); lines.destroy(); bar.remove(); panel.remove(); canvas.style.cssText = css; };`,
       about: 'Trade from the chart, as a paper simulation. Select a long or short position, set the amount at risk and the quantity follows from the distance to the stop; Place order hands the page an intent with side, entry, target, stop and quantity. The placed position then has price lines, and dragging TP or SL asks the page first: a refused change puts the line back. The engine connects to no exchange and sends nothing.',
       api: ['createTradeTicket', 'createTradingLines', 'priceLineDrag', "drawings.add('long_position')"],
     },

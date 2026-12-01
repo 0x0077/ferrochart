@@ -1,4 +1,4 @@
-<!-- source: b0687d445d -->
+<!-- source: ff7282c81f -->
 # 繪圖工具
 
 繪圖物件是由使用者或程式碼放置在圖表上的物件：趨勢線、矩形、斐波那契工具、部位、型態、文字等。每個繪圖物件都有位於資料空間（時間與價格）的錨點，因此在平移、縮放或調整圖表大小時，它會固定在 K 線上。FerroChart 自行處理建立、選取、拖曳、刪除與復原/重做；你的頁面只需啟用工具，並視需要回應繪圖事件。
@@ -414,7 +414,7 @@ riskQuantity({ entry: 100, stop: 98, risk: 500, step: 0.1 }); // 250
 
 ### 下單列
 
-`createTradeTicket(chart, series, options)` 會在選取的部位旁顯示一列控制項，包含方向、數量、風險金額與下單按鈕。它會插入在畫布之後，因此畫布的父元素應設定定位（`position: relative`）。
+`createTradeTicket(chart, series, options)` 會在選取的部位旁顯示一張卡片，包含方向、數量、風險金額與下單按鈕。它會插入在畫布之後，因此畫布的父元素應設定定位（`position: relative`）。畫布寬度小於 480 CSS 像素時，如果父元素在畫布下方留有空間（約 96 像素），卡片會固定在畫布下方，否則覆蓋在畫布底部。
 
 | 選項 | 意義 |
 |---|---|
@@ -424,7 +424,7 @@ riskQuantity({ entry: 100, stop: 98, risk: 500, step: 0.1 }); // 250
 | `currency` | 繪圖物件上寫在金額前的貨幣符號，最多 8 位元組 |
 | `priceStep` | 意圖中的價格會取整為它的倍數 |
 | `quantityStep` | 數量為它的倍數 |
-| `text` | 下單列的文字，供翻譯使用：`long`、`short`、`quantity`、`risk`、`placeOrder`、`placing`、`failed` |
+| `text` | 卡片的文字，供翻譯使用：`long`、`short`、`quantity`、`risk`、`placeOrder`、`placing`、`failed` |
 
 依風險計算的部位會隨進場價與停損價調整數量，直到使用者輸入數量為止；再輸入風險金額則恢復依風險計算。部位有數量，且目標與停損位於進場價的正確一側時，按鈕才可使用。意圖包含 `side`（`'buy'` 或 `'sell'`）、`entry`、`target`、`stop`、`quantity` 與 `drawing`（部位繪圖物件的 id）。
 

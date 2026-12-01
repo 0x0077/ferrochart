@@ -350,6 +350,7 @@ async function compat() {
   createSeriesMarkers(s, [{ time: t0 + 600, position: 'aboveBar', shape: 'circle' }]);
   chart.timeScale().fitContent();
   check('lwc null before ready', chart.ferrochart === null || chart.ferrochart !== undefined);
+  check('lwc price coordinate null before ready', chart.ferrochart !== null || s.priceToCoordinate(50) === null);
   await chart.whenReady();
   await frames();
   check('lwc ready', chart.ferrochart !== null);
@@ -370,6 +371,9 @@ async function compat() {
   check('lwc setVisibleLogicalRange', near(r2.from, 10, 1e-3) && near(r2.to, 50, 1e-3), JSON.stringify(r2));
   const x = chart.timeScale().timeToCoordinate(t0 + 30 * 60);
   check('lwc time <-> coordinate', x !== null && chart.timeScale().coordinateToTime(x) === t0 + 30 * 60, x);
+  const py = s.priceToCoordinate(40);
+  check('lwc price -> coordinate matches native', py !== null && py === s._s.priceToCoordinate(40), py);
+  check('lwc coordinate -> price round trip', py !== null && near(s.coordinateToPrice(py), 40, 1e-3), s.coordinateToPrice(py));
   s.update({ time: t0 + 100 * 60, open: 1, high: 2, low: 0.5, close: 1.5 });
   check('lwc update', s.dataByIndex(100)?.close === 1.5, JSON.stringify(s.dataByIndex(100)));
   const moves = [];

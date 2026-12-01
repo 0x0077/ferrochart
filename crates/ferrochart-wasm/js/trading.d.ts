@@ -20,7 +20,7 @@ export interface OrderIntent {
 }
 
 export interface TradeTicketOptions {
-  /** The chart's canvas; the bar is placed after it, so its parent should be positioned. */
+  /** The chart's canvas; the card is placed after it, so its parent should be positioned. */
   canvas: HTMLCanvasElement;
   /** Sends the order. The button waits for it; a rejection's message is shown. */
   onPlaceOrder(intent: OrderIntent): void | Promise<void>;
@@ -32,19 +32,21 @@ export interface TradeTicketOptions {
   priceStep?: number;
   /** Quantities are multiples of this. */
   quantityStep?: number;
-  /** Texts of the bar (translations). */
+  /** Texts of the card (translations). */
   text?: Partial<Record<'long' | 'short' | 'quantity' | 'risk' | 'placeOrder' | 'placing' | 'failed', string>>;
 }
 
 export interface TradeTicket {
   readonly element: HTMLElement;
-  /** Removes the bar and its listeners; call it before `chart.destroy()`. */
+  /** Removes the card and its listeners; call it before `chart.destroy()`. */
   destroy(): void;
 }
 
 /**
- * Shows a bar beside the selected `long_position` or `short_position`
- * drawing: side, quantity, risk and a Place order button.
+ * Shows a card beside the selected `long_position` or `short_position`
+ * drawing: side, quantity, risk and a Place order button. On a canvas
+ * narrower than 480 CSS px it is docked under the canvas if the parent has
+ * room there, else over the canvas' bottom.
  */
 export declare function createTradeTicket(chart: FerroChart, series: Series, options: TradeTicketOptions): TradeTicket;
 

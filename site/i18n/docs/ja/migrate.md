@@ -1,4 +1,4 @@
-<!-- source: 2b4219641f -->
+<!-- source: 7950cdb195 -->
 # lightweight-charts からの移行
 
 lightweight-charts向けに書かれたコードをFerroChartで使う方法は2つあります。
@@ -105,6 +105,7 @@ console.log(chart.timeScale().getVisibleLogicalRange());
 
 - 各ペインには右側に価格スケールが1つあります。左側やオーバーレイの価格スケールはありません。`'right'`以外の`priceScaleId`（出来高オーバーレイでよく使われる`''`を含む）で作成したシリーズには専用のペインが割り当てられ、その高さはデフォルトのペインの30%で、警告が出力されます。出来高については、ネイティブの`addVolumeSeries`（後述）を使えばメインペインの下部に描画されます。
 - `'right'`以外のidで`chart.priceScale(id)`を呼ぶと、警告が出力され、右側のスケールが返されます。
+- `series.priceToCoordinate`と`series.coordinateToPrice`は直近のフレームに基づいて変換し、最初のフレームの前は`null`を返します。クロスヘアの`point`と同じく、yはcanvasの上端から測るため、最初のペインより下のペインでは上にあるペインの高さを含みます。
 
 **時刻**
 
@@ -124,7 +125,6 @@ console.log(chart.timeScale().getVisibleLogicalRange());
 **未対応の機能**
 
 - `subscribeClick`は何もせず、警告を出力します。代わりに`chart.ferrochart`経由でネイティブの`click`イベントを使ってください。
-- `series.priceToCoordinate`と`series.coordinateToPrice`は`null`を返し、警告を出力します。
 - カスタムシリーズ、シリーズプリミティブ、ペインプリミティブ。FerroChart独自の拡張機能については[プラグイン](plugins.md)を参照してください。
 - `scrollToPosition(position, animated)`は`animated`を無視します。
 - `IPriceLine.options()`は、すべてのオプションではなく、渡したオプションだけを返します。

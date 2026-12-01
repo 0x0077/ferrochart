@@ -97,8 +97,9 @@ Differences:
   `labelVisible` map to FerroChart's theme and look options, in `createChart`
   and in `applyOptions`. Wick and border colors and options without an
   equivalent are ignored.
-- `subscribeClick`, `priceToCoordinate` and `coordinateToPrice` are not
-  supported yet. Whitespace items of candlestick and bar series are dropped.
+- `subscribeClick` is not supported yet. `priceToCoordinate` and
+  `coordinateToPrice` measure y from the canvas' top edge, as the crosshair
+  `point` does. Whitespace items of candlestick and bar series are dropped.
 - Logical indices count from the first bar of all series, as in
   lightweight-charts. Times in events and getters use the format of the first
   time passed in (UTC seconds, `'YYYY-MM-DD'` or a business day).

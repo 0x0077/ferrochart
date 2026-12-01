@@ -120,9 +120,12 @@ export interface ISeriesApi<T extends SeriesType = SeriesType> {
   setMarkers(markers: SeriesMarker[]): void;
   markers(): SeriesMarker[];
   dataByIndex(logical: number): SeriesDataItemTypeMap[T] | null;
-  /** Not supported yet: always `null`. */
+  /**
+   * y of `price` in the last frame, `null` before the first frame. y is
+   * measured from the canvas' top edge, as in crosshair points.
+   */
   priceToCoordinate(price: number): number | null;
-  /** Not supported yet: always `null`. */
+  /** Price at y (from the canvas' top edge), `null` before the first frame. */
   coordinateToPrice(y: number): number | null;
 }
 

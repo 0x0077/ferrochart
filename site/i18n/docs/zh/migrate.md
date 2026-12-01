@@ -1,4 +1,4 @@
-<!-- source: 2b4219641f -->
+<!-- source: 7950cdb195 -->
 # 从 lightweight-charts 迁移
 
 为 lightweight-charts 编写的代码有两种方式接入 FerroChart：
@@ -118,6 +118,7 @@ console.log(chart.timeScale().getVisibleLogicalRange());
   `priceScaleId` 创建的系列（包括常用于叠加成交量的 `''`）会获得一个独立窗格，
   高度为默认窗格的 30%，并输出一条警告。对于成交量，改用原生的 `addVolumeSeries`（见下文）可以把它画在主窗格底部。
 - 以 `'right'` 以外的 id 调用 `chart.priceScale(id)` 会输出警告并返回右侧价格轴。
+- `series.priceToCoordinate` 和 `series.coordinateToPrice` 按最近一帧换算，在第一帧之前返回 `null`。与十字光标的 `point` 一样，y 从 canvas 顶边算起，因此在第一个窗格以下的窗格中，y 包含上方各窗格的高度。
 
 **时间**
 
@@ -139,7 +140,6 @@ console.log(chart.timeScale().getVisibleLogicalRange());
 
 - `subscribeClick` 不执行任何操作并输出警告。请改为通过 `chart.ferrochart` 使用原生的 `click`
   事件。
-- `series.priceToCoordinate` 和 `series.coordinateToPrice` 返回 `null` 并输出警告。
 - 自定义系列、系列图元（series primitives）和窗格图元（pane primitives）。FerroChart 自身的扩展机制见[插件](plugins.md)。
 - `scrollToPosition(position, animated)` 会忽略 `animated`。
 - `IPriceLine.options()` 返回你传入的选项，而不是全部选项。

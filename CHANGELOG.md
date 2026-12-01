@@ -23,6 +23,8 @@ application.
   loss.
 - **`@ferrochart/core/trading`.** An optional JavaScript module:
   `createTradeTicket`, `createTradingLines` and `riskQuantity`.
+- **lightweight-charts compatibility.** `series.priceToCoordinate` and
+  `series.coordinateToPrice` now convert instead of returning `null`.
 
 ### Changed
 

@@ -1,4 +1,4 @@
-<!-- source: b0687d445d -->
+<!-- source: ff7282c81f -->
 # 画线工具
 
 画线是由用户或代码放置在图表上的对象：趋势线、矩形、斐波那契工具、多空仓位、形态、文本等等。每个画线对象的锚点都位于数据空间（时间和价格）中，因此在图表平移、缩放或改变尺寸时，它始终附着在 K 线上。创建、选中、拖动、删除和撤销/重做都由 FerroChart 自行处理；你的页面只需启用工具，并在需要时响应画线事件。
@@ -423,7 +423,7 @@ riskQuantity({ entry: 100, stop: 98, risk: 500, step: 0.1 }); // 250
 
 ### 下单条
 
-`createTradeTicket(chart, series, options)` 在选中的仓位旁显示一个操作条，包含方向、数量、风险金额和下单按钮。它插入在 canvas 之后，因此 canvas 的父元素应设置定位（`position: relative`）。
+`createTradeTicket(chart, series, options)` 在选中的仓位旁显示一张卡片，包含方向、数量、风险金额和下单按钮。它插入在 canvas 之后，因此 canvas 的父元素应设置定位（`position: relative`）。canvas 宽度小于 480 CSS 像素时，如果父元素在 canvas 下方留有空间（约 96 像素），卡片固定在 canvas 下方，否则盖在 canvas 底部。
 
 | 选项 | 含义 |
 |---|---|
@@ -433,7 +433,7 @@ riskQuantity({ entry: 100, stop: 98, risk: 500, step: 0.1 }); // 250
 | `currency` | 画线上写在金额前的货币符号，最多 8 字节 |
 | `priceStep` | 意图中的价格取整为它的倍数 |
 | `quantityStep` | 数量为它的倍数 |
-| `text` | 操作条的文字，用于翻译：`long`、`short`、`quantity`、`risk`、`placeOrder`、`placing`、`failed` |
+| `text` | 卡片的文字，用于翻译：`long`、`short`、`quantity`、`risk`、`placeOrder`、`placing`、`failed` |
 
 按风险计算的仓位会随入场价和止损价调整数量，直到用户输入数量；再输入风险金额则恢复按风险计算。仓位有数量，且止盈和止损位于入场价的正确一侧时，按钮才可用。意图包含 `side`（`'buy'` 或 `'sell'`）、`entry`、`target`、`stop`、`quantity` 和 `drawing`（仓位画线的 id）。
 

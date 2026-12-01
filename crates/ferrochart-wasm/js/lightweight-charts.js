@@ -679,14 +679,18 @@ class SeriesApi {
     return this._dataAt(i, fc.timeAtIndex(i));
   }
 
-  priceToCoordinate() {
-    warnOnce('priceToCoordinate is not supported yet');
-    return null;
+  /**
+   * y of `price` in the last frame, `null` before the first frame. Like the
+   * crosshair `point`, y is measured from the canvas' top edge, which is the
+   * pane's top edge for the first pane.
+   */
+  priceToCoordinate(price) {
+    return this._s?.priceToCoordinate(price) ?? null;
   }
 
-  coordinateToPrice() {
-    warnOnce('coordinateToPrice is not supported yet');
-    return null;
+  /** Price at y (see `priceToCoordinate`), `null` before the first frame. */
+  coordinateToPrice(y) {
+    return this._s?.coordinateToPrice(y) ?? null;
   }
 }
 

@@ -482,10 +482,12 @@ riskQuantity({ entry: 100, stop: 98, risk: 500, step: 0.1 }); // 250
 
 ### Order ticket
 
-`createTradeTicket(chart, series, options)` shows a bar beside the selected
+`createTradeTicket(chart, series, options)` shows a card beside the selected
 position, with its side, quantity and risk and a Place order button. It is
 placed after the canvas, so the canvas' parent should be positioned
-(`position: relative`).
+(`position: relative`). On a canvas narrower than 480 CSS px the card is docked
+below the canvas if the parent has room there (about 96 px), and over the
+canvas' bottom otherwise.
 
 | Option | Meaning |
 |---|---|
@@ -495,7 +497,7 @@ placed after the canvas, so the canvas' parent should be positioned
 | `currency` | Sign written before amounts on the drawing, at most 8 bytes |
 | `priceStep` | Prices of intents are rounded to a multiple of this |
 | `quantityStep` | Quantities are multiples of this |
-| `text` | Texts of the bar, to translate them: `long`, `short`, `quantity`, `risk`, `placeOrder`, `placing`, `failed` |
+| `text` | Texts of the card, to translate them: `long`, `short`, `quantity`, `risk`, `placeOrder`, `placing`, `failed` |
 
 A position sized by risk follows its entry and stop until the user types a
 quantity; typing a risk sizes it by risk again. The button is enabled when the
