@@ -58,8 +58,16 @@ function layout() {
   if (now === narrow) return;
   narrow = now;
   canvas.style.cssText = css + (now ? ';margin-top:76px;height:calc(100% - 172px)' : '');
-  chart.setVisibleLogicalRange(n - (now ? 30 : 110), n + (now ? 34 : 40));
-  chart.applyPriceScaleOptions({ margins: now ? { top: 0.06, bottom: 0.34 } : { top: 0.12, bottom: 0.32 } });
+  const first = n - (now ? 30 : 110);
+  chart.setVisibleLogicalRange(first, n + (now ? 34 : 40));
+  // The bars in view and a 2% target on either side.
+  chart.applyPriceScaleOptions({
+    margins: now ? { top: 0.14, bottom: 0.14 } : { top: 0.12, bottom: 0.32 },
+    range: {
+      low: Math.min(entry * 0.98, ...bars.low.slice(first)),
+      high: Math.max(entry * 1.02, ...bars.high.slice(first)),
+    },
+  });
   bar.style.right = now ? '12px' : '84px';
   note.style.flexBasis = now ? '100%' : 'auto';
   (now ? host : bar).append(panel);
