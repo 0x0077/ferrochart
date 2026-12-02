@@ -15,7 +15,7 @@
 [![TypeScript: types included](https://img.shields.io/badge/types-included-3178c6.svg)](https://ferrochart.com/docs/api)
 
 [**文档**](https://ferrochart.com/docs) ·
-[**308 个在线示例**](https://ferrochart.com/#library) ·
+[**317 个在线示例**](https://ferrochart.com/#library) ·
 [API 参考](https://ferrochart.com/docs/api) ·
 [更新日志](CHANGELOG.md) ·
 [参与贡献](CONTRIBUTING.md)

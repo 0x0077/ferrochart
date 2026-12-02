@@ -14,15 +14,22 @@ export const PRELUDE = `${IMPORT}
 const canvas = document.querySelector('canvas');
 ${DATA_NOTE}`;
 
-/** Functions of `@ferrochart/core/trading` examples may use. */
-const TRADING = ['createTradeTicket', 'createTradingLines', 'riskQuantity'];
+/** Functions of `@ferrochart/core/trading` and `/trading-trigger` examples may use. */
+const TRADING: [string, string[]][] = [
+  ['@ferrochart/core/trading', ['createTradeTicket', 'createTradingLines', 'riskQuantity', 'createOrderButton', 'createQuickTrade',
+    'ladderOrders', 'trailingStop', 'liquidationPrice', 'tradeMarkers']],
+  ['@ferrochart/core/trading-trigger', ['createLineTrigger', 'logicalIndexOf']],
+];
 
 /** What the integration panel shows before `d.code`: the classes it uses,
  * and its canvases. */
 export function preludeOf(d: { code: string; side?: boolean; live?: boolean }): string {
-  const trading = TRADING.filter((n) => new RegExp(`\\b${n}\\b`).test(d.code));
+  const imports = TRADING.flatMap(([from, names]) => {
+    const used = names.filter((n) => new RegExp(`\\b${n}\\b`).test(d.code));
+    return used.length ? [`import { ${used.join(', ')} } from '${from}';`] : [];
+  });
   const text = basePrelude(d);
-  return trading.length ? text.replace('\n', `\nimport { ${trading.join(', ')} } from '@ferrochart/core/trading';\n`) : text;
+  return imports.length ? text.replace('\n', `\n${imports.join('\n')}\n`) : text;
 }
 
 function basePrelude(d: { code: string; side?: boolean; live?: boolean }): string {

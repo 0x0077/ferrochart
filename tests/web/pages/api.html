@@ -292,6 +292,14 @@ async function trading() {
   release(false);
   await frames();
   check('the page wins over a pending change', lines.get('sl').price === mid, lines.get('sl').price);
+  // A liquidation line cannot be dragged by default.
+  const liq = s.coordinateToPrice(230);
+  lines.set({ id: 'liq', kind: 'liquidation', price: liq });
+  await frames();
+  const before = changes.length;
+  await realDrag([[box.left + 80, box.top + 230], [box.left + 80, box.top + 210], [box.left + 80, box.top + 190]]);
+  await frames(6);
+  check('liquidation line stays', changes.length === before && lines.get('liq').price === liq && lines.get('liq').kind === 'liquidation', JSON.stringify(changes.slice(before)));
   lines.destroy();
   check('lines destroyed', lines.ids().length === 0);
 

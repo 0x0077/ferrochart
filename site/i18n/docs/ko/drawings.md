@@ -1,4 +1,4 @@
-<!-- source: ff7282c81f -->
+<!-- source: 2ba1529a0a -->
 # 드로잉 도구
 
 드로잉은 사용자나 코드가 차트 위에 배치하는 객체입니다. 추세선, 사각형, 피보나치
@@ -444,7 +444,8 @@ refresh();
 ## 차트 트레이딩
 
 매수·매도 포지션에는 수량을 표시할 수 있으며, 선택 모듈인
-`@ferrochart/core/trading`은 주문 티켓과 주문선을 제공합니다. 이 도구들은
+`@ferrochart/core/trading`은 주문 티켓, 주문선, 주문 버튼, 매수·매도 버튼,
+래더 주문, 트레일링 스톱, 청산 가격, 체결 마커를 제공합니다. 이 도구들은
 **의도**, 즉 사용자가 하려는 일만 알려 줍니다. 네트워크 요청을 보내지 않으며
 계좌나 자격 증명을 보관하지 않습니다. 주문 전송, 서명, 위험 검사는
 애플리케이션이 담당합니다.
@@ -512,12 +513,12 @@ riskQuantity({ entry: 100, stop: 98, risk: 500, step: 0.1 }); // 250
 | 필드 | 의미 |
 |---|---|
 | `id` | 사용자 id, 문자열 또는 숫자 |
-| `kind` | `'order'`, `'position'`, `'takeProfit'`, `'stopLoss'` 중 하나 |
+| `kind` | `'order'`, `'position'`, `'takeProfit'`, `'stopLoss'`, `'liquidation'`(주황색 실선) 중 하나 |
 | `price` | 가격, 유한해야 함 |
 | `quantity` | 기본 제목에 표시 |
 | `title` | 오른쪽 끝의 텍스트, 기본값은 종류와 수량 |
 | `color` | 기본값은 종류별 색상 |
-| `draggable` | 기본값 `true`, 보유 포지션은 `false` |
+| `draggable` | 기본값 `true`, 보유 포지션과 청산 가격은 `false` |
 
 사용자가 선을 끌어다 놓으면 `onModify({ id, kind, from, price })`가 호출됩니다.
 반환된 Promise가 완료될 때까지 그 선은 다시 드래그할 수 없습니다. 거부되거나
@@ -525,9 +526,207 @@ riskQuantity({ entry: 100, stop: 98, risk: 500, step: 0.1 }); // 250
 전달됩니다. 그사이에 `set`하거나 제거한 선은 그 상태를 유지합니다. `onModify`가
 없으면 선을 드래그할 수 없습니다. `priceStep`은 드래그한 가격을 반올림합니다.
 
+### "+" 주문 버튼
+
+`createOrderButton(chart, series, options)`는 메인 패널의 가격 축 옆, 크로스헤어
+높이에 "+"를 표시합니다. 이를 탭하거나 플롯의 빈 곳을 오른쪽 클릭하면 그
+가격에서 의미 있는 두 가지 주문이 담긴 메뉴가 열립니다. 최근 가격보다 아래에서는
+매수 지정가와 매도 스톱, 위에서는 매도 지정가와 매수 스톱, 같은 가격에서는 매수
+지정가와 매도 지정가입니다. 드로잉, 가격선, 축 위에서의 오른쪽 클릭은 페이지에
+맡깁니다. 터치스크린에서는 길게 누르면 크로스헤어와 "+"가 표시되며, 손가락을
+떼도 그대로 남습니다.
+
+| 옵션 | 의미 |
+|---|---|
+| `canvas` | 차트의 캔버스, 부모 요소에 위치를 지정해야 함. 필수 |
+| `lastPrice()` | 최근 체결 가격, 양수가 아니면 아무 주문도 제시하지 않음. 필수 |
+| `onOrder(intent)` | `{ side, type: 'limit' \| 'stop', price, quantity }`를 받음. 메뉴는 반환된 Promise를 기다리고, 거부되면 그 메시지를 표시. 필수 |
+| `quantity` | 숫자 또는 숫자를 반환하는 함수(예: 직접 만든 입력 필드에서 읽기), 양수가 아니면 항목이 비활성화됨. 필수 |
+| `priceStep` | 가격을 이 값의 배수로 반올림하고 이 값의 소수 자릿수로 표시 |
+| `formatPrice(price)` | 메뉴에 표시되는 가격의 텍스트 |
+| `text` | 번역: `buyLimit`, `sellLimit`, `buyStop`, `sellStop`, `add`("+"의 접근성 이름), `failed` |
+
+메뉴에는 `role="menu"`가 있습니다. 화살표 키로 이동하고 Enter로 선택하며,
+Escape, 메뉴 밖 클릭, 차트 이동으로 닫힙니다. `open(price)`는 직접 만든
+컨트롤에서 메뉴를 열고 `close()`는 메뉴를 닫습니다.
+
+### 매수·매도 버튼
+
+`createQuickTrade(chart, options)`는 플롯 왼쪽 위에 매도 버튼(매수 호가)과 매수
+버튼(매도 호가)을 두고, 그 사이에 스프레드와 수량 입력 필드를 표시합니다. 클릭할
+때마다 시장가 주문 `{ side, type: 'market', quantity }`를 `onOrder`로 보냅니다.
+가격은 피드에서 `setQuote({ bid, ask })`로 전달합니다. 호가가
+없거나(`setQuote(null)`) 수량이 없으면 버튼이 비활성화됩니다. 기본적으로 첫 번째
+클릭은 버튼을 확인 대기 상태로 만들고(Confirm으로 표시), 3초 안에 다시 클릭하면
+전송합니다. Escape로 취소합니다. `confirm: false`를 전달하면 첫 번째 클릭에
+전송합니다.
+
+| 옵션 | 의미 |
+|---|---|
+| `canvas` | 차트의 캔버스, 부모 요소에 위치를 지정해야 함. 필수 |
+| `onOrder(intent)` | 주문을 전송. 버튼은 반환된 Promise를 기다리고, 거부되면 그 메시지를 표시. 필수 |
+| `quantity` | 초기 수량, 사용자가 바꿀 수 있으며 `quantity`로 읽거나 설정 |
+| `quantityStep` | 입력한 수량을 이 값의 배수로 내림 |
+| `confirm` | 기본값 `true` |
+| `priceStep` | 가격을 이 값의 소수 자릿수로 표시, 기본값은 유효 숫자 6자리 |
+| `formatPrice(price)` | 매수 호가, 매도 호가, 스프레드의 텍스트, `priceStep`보다 우선 |
+| `text` | 번역: `buy`, `sell`, `confirm`, `quantity`, `spread`, `failed` |
+
+```ts
+import { createOrderButton, createQuickTrade } from '@ferrochart/core/trading';
+
+let last = 0;
+const quick = createQuickTrade(chart, { canvas, quantity: 1, quantityStep: 0.001, onOrder: (i) => send('/orders', i) });
+const button = createOrderButton(chart, candles, {
+  canvas, priceStep: 0.5, lastPrice: () => last, quantity: () => quick.quantity, onOrder: (i) => send('/orders', i),
+});
+feed.onquote = ({ bid, ask, price }) => {
+  last = price;
+  quick.setQuote({ bid, ask });
+};
+```
+
+### 라인 트리거
+
+선택 모듈인 `@ferrochart/core/trading-trigger`는 가격이 그린 선에 닿거나 선을
+넘을 때 발동합니다. 주문이 될지 알림이 될지는 `onTrigger`가 하는 일에 달려
+있습니다. `createLineTrigger(chart, drawingId, options)`는 `trend_line`(두 앵커
+사이), `ray`(첫 번째 앵커에서 두 번째 앵커를 지나), `extended_line`,
+`horizontal_line`, `horizontal_ray`(앵커부터)를 감시합니다. 다른 종류는
+`TypeError`를 던집니다.
+
+가격마다 `update(time, price)`를 호출하며, `time`은 보통 그 가격이 속한 봉의
+시작 시간입니다. 반환값은 발동 여부입니다. 어떤 시간에서 선의 가격은 차트를
+따릅니다. 봉 사이와 데이터 밖에서는 그린 대로 직선이고, 로그 스케일에서는 로그
+가격에서 직선입니다. `lineAt(time)`은 이 가격을 반환하며, 선분이나 반직선
+밖에서는 `null`을 반환합니다.
+
+| 옵션 | 의미 |
+|---|---|
+| `mode` | `'touch'`(기본값): 가격이 선에 닿거나 선을 넘음. `'crossUp'`: 아래에서 선에 닿거나 선 위로. `'crossDown'`: 위에서 선에 닿거나 선 아래로. `'close'`: `closed`가 true인 업데이트(`update(time, price, true)`)만 세며, 종가가 지난번과 반대쪽에 있을 때 |
+| `once` | 기본값 `true`, 발동 후 트리거가 멈춤(`active`가 `false`가 됨) |
+| `onTrigger(event)` | `{ drawing, mode, time, price, line }`을 받음. 동기적으로 호출되며, 던진 예외는 `update`를 호출한 쪽으로 전달됨. 필수 |
+
+첫 번째 업데이트는 기준만 잡습니다. 가격이 선분 밖에 있었던 뒤의 첫 번째
+업데이트와 사용자가 선을 옮긴 뒤의 첫 번째 업데이트도 마찬가지이므로, 선을 끌어
+가격 위로 지나가게 해도 발동하지 않습니다. 드로잉이 제거되면 트리거는
+비활성화됩니다. `destroy()`는 리스너를 제거합니다.
+
+```ts
+import { createLineTrigger } from '@ferrochart/core/trading-trigger';
+
+const breakout = createLineTrigger(chart, lineId, {
+  mode: 'crossUp',
+  onTrigger: ({ price }) => send('/orders', { side: 'buy', type: 'market', quantity: 1, price }),
+});
+const alert = createLineTrigger(chart, supportId, {
+  mode: 'close',
+  once: false,
+  onTrigger: ({ line }) => new Notification(`Closed through ${line.toFixed(2)}`),
+});
+feed.ontick = ({ barTime, price }) => breakout.update(barTime, price);
+feed.onclose = (bar) => alert.update(bar.time, bar.close, true);
+```
+
+같은 모듈의 `logicalIndexOf(chart, time)`는 같은 규칙으로 임의 시간의 논리
+인덱스를 구합니다.
+
+### 래더 주문
+
+`ladderOrders(options)`는 수량을 `count`(1–1000)개의 지정가 주문으로 나누어,
+시장가에 가장 가까운 `from`부터 `to`까지 같은 간격으로 배치합니다. 반환값은 의도
+`{ side, type: 'limit', price, quantity }`이며 아무것도 전송하지 않습니다. 전송하기
+전에 주문선으로 미리 보세요.
+
+| 옵션 | 의미 |
+|---|---|
+| `side` | `'buy'` 또는 `'sell'` |
+| `from`, `to` | 첫 번째(가장 가까운) 주문과 마지막(가장 먼) 주문의 가격 |
+| `count` | 주문 개수, 1–1000 |
+| `total` | 주문들이 나누어 갖는 수량, 합계는 이 값을 넘지 않음 |
+| `distribution` | `'flat'`(기본값, 균등), `'linear'`(1, 2, …, n), `'geometric'`(`ratio`의 k제곱) 중 하나 |
+| `ratio` | `'geometric'`에 사용, 기본값 1.5 |
+| `priceStep` | 가격을 이 값의 배수로 반올림 |
+| `quantityStep` | 수량을 이 값의 배수로 내림, 나머지는 가장 먼 주문에 더함 |
+
+반올림 후 가격이 같은 주문은 합쳐지고 수량이 없는 주문은 빠지므로, 주문 수가
+`count`보다 적을 수 있습니다. 그리드를 만들려면 시장가 아래와 위에서 한 번씩
+호출하세요. 체결된 그리드 주문을 다시 내는 일은 애플리케이션이 담당합니다.
+
+```ts
+import { ladderOrders } from '@ferrochart/core/trading';
+
+ladderOrders({ side: 'buy', from: 99, to: 95, count: 5, total: 1, distribution: 'linear', quantityStep: 0.01 });
+// 99 × 0.06, 98 × 0.13, 97 × 0.2, 96 × 0.26, 95 × 0.35
+```
+
+### 트레일링 스톱
+
+`trailingStop(options)`은 스톱을 시장가에서 `distance`(가격 차이) 또는
+`percent`(1 = 1%)만큼 떨어진 곳에 유지합니다. `update(price)`는 스톱이 움직이면 새
+스톱을, 그렇지 않으면 `null`을 반환하며, `stop`과 `active`로 상태를 읽습니다.
+스톱은 포지션에 유리한 방향으로만 움직이며, 매수(`side: 'buy'`)에서는 가격 아래,
+매도에서는 가격 위에 있습니다. `activation`을 지정하면 가격이 그 수준에 도달한 뒤
+추적을 시작합니다. `stop`은 초기 스톱이며, `priceStep`은 스톱을 시장가에서 멀어지는
+방향으로 반올림합니다. 양의 유한값이 아닌 가격은 무시됩니다.
+
+```ts
+import { trailingStop } from '@ferrochart/core/trading';
+
+// `send` and `lines` as in the example at the end of this chapter.
+const trail = trailingStop({ side: 'buy', distance: 2, activation: 105, stop: 95, priceStep: 0.5 });
+socket.onmessage = async ({ data }) => {
+  const stop = trail.update(JSON.parse(data).price);
+  if (stop !== null) {
+    await send('/orders/modify', { id: 'sl', price: stop });
+    lines.set({ id: 'sl', kind: 'stopLoss', price: stop });
+  }
+};
+```
+
+### 청산 가격
+
+`liquidationPrice({ side, entry, quantity, margin, maintenanceRate })`는 격리
+마진을 쓰는 선형 계약이 청산되는 가격을, 유지 증거금률 하나에 수수료 없이
+추정합니다. 매수는 `(entry − margin / quantity) / (1 − maintenanceRate)`, 매도는
+`(entry + margin / quantity) / (1 + maintenanceRate)`입니다. 결과가 양수가 아니면
+`null`을 반환합니다. 거래소마다 다르므로(수수료, 증거금 구간, 교차 마진) 거래소가
+알려 주는 가격을 우선하고, 이 함수는 미리 보기에 사용하세요.
+
+```ts
+import { liquidationPrice } from '@ferrochart/core/trading';
+
+// 10× long: 1 BTC at 60,000 with 6,000 margin, 0.5% maintenance.
+const liq = liquidationPrice({ side: 'buy', entry: 60_000, quantity: 1, margin: 6_000, maintenanceRate: 0.005 });
+if (liq !== null) lines.set({ id: 'liq', kind: 'liquidation', price: liq }); // ≈ 54,271
+```
+
+### 체결 마커
+
+`tradeMarkers(fills, options?)`는 체결 `{ id?, time, price, quantity, side }`를
+그 가격의 [마커](markers.md)로 바꿉니다. 매수는 위쪽 화살표, 매도는 아래쪽
+화살표입니다. 같은 봉에서 같은 방향의 체결은 수량으로 가중한 평균 가격으로
+합쳐지고, 각 마커는 `fills`에 체결을 보관하며 `click`과 `markerHover`가 이를
+돌려줍니다. 마커의 첫 번째 체결의 `id`가 정수이면 그것이 마커의 `id`가 됩니다.
+`setMarkers`는 시리즈의 마커를 모두 교체하므로 직접 만든 마커와 합쳐서 넘기세요.
+
+| 옵션 | 의미 |
+|---|---|
+| `times` | 봉의 시작 시간, 오름차순(예: `time` 열). 체결은 발생한 봉으로 옮겨지고, 첫 봉보다 이른 체결은 빠짐. 지정하지 않으면 시간이 같은 체결만 합쳐짐 |
+| `buyColor`, `sellColor` | 기본값 `'#26a69a'`와 `'#ef5350'` |
+| `size` | 지름(CSS 픽셀), 4–64 |
+| `text` | `side`, `price`, `quantity`, `fills`를 가진 `m`을 받는 `(m) => string`, 기본값 `'B 2'` 또는 `'S 2'`, `false`이면 표시 안 함 |
+
+```ts
+import { tradeMarkers } from '@ferrochart/core/trading';
+
+candles.setMarkers([...myMarkers, ...tradeMarkers(fills, { times: bars.time })]);
+```
+
 ### 예제: 포지션에서 주문까지
 
-`chart.destroy()`를 호출하기 전에 티켓과 선의 `destroy()`를 호출하세요.
+`chart.destroy()`를 호출하기 전에 티켓, 선, 트리거, 그 밖의 도구의 `destroy()`를
+호출하세요.
 
 ```ts
 import { FerroChart } from '@ferrochart/core';

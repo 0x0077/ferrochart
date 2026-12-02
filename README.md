@@ -15,7 +15,7 @@ English | [简体中文](README.zh-CN.md)
 [![TypeScript: types included](https://img.shields.io/badge/types-included-3178c6.svg)](https://ferrochart.com/docs/api)
 
 [**Documentation**](https://ferrochart.com/docs) ·
-[**308 live examples**](https://ferrochart.com/#library) ·
+[**317 live examples**](https://ferrochart.com/#library) ·
 [API reference](https://ferrochart.com/docs/api) ·
 [Changelog](CHANGELOG.md) ·
 [Contributing](CONTRIBUTING.md)

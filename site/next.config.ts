@@ -29,7 +29,7 @@ const config: NextConfig = {
   poweredByHeader: false,
   env: {
     // The engine (lib/engine.js) and the Pro demo (components/ProDemo.tsx).
-    NEXT_PUBLIC_WASM_VERSION: version('wasm/ferrochart_wasm.js', 'wasm/ferrochart_wasm_bg.wasm', 'wasm/trading.js'),
+    NEXT_PUBLIC_WASM_VERSION: version('wasm/ferrochart_wasm.js', 'wasm/ferrochart_wasm_bg.wasm', 'wasm/trading.js', 'wasm/trading-trigger.js'),
     NEXT_PUBLIC_PRO_VERSION: version('pro/ferrochart-pro.js'),
   },
   // app/global-not-found.tsx: one 404 page for the per-language root layouts.

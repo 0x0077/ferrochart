@@ -1,0 +1,304 @@
+<!doctype html>
+<!-- Browser test page for the interactive trading tools of @ferrochart/core/trading;
+     driven by
+     `PAGE=trading node tests/web/api.mjs`, and with ?touch by tests/web/touch.mjs. -->
+<meta charset="utf-8">
+<link rel="icon" href="data:,">
+<style>body { margin: 0 } #host { position: relative; width: 600px; height: 300px } canvas { width: 100%; height: 300px; display: block }</style>
+<div id="host"><canvas id="c"></canvas></div>
+<script type="module">
+import { FerroChart, randomWalk } from '/crates/ferrochart-wasm/pkg/index.js';
+import { createOrderButton, createQuickTrade } from '/crates/ferrochart-wasm/pkg/trading.js';
+import { createLineTrigger, logicalIndexOf } from '/crates/ferrochart-wasm/pkg/trading-trigger.js';
+
+const renderer = new URLSearchParams(location.search).get('renderer') ?? 'auto';
+const results = [];
+const check = (name, ok, detail = '') => results.push({ name, ok: !!ok, detail: String(detail) });
+const frames = (n = 3) => new Promise((r) => { const f = () => (--n <= 0 ? r() : requestAnimationFrame(f)); requestAnimationFrame(f); });
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+const realInput = (req) => new Promise((r) => { window.__clickDone = r; window.__clickReq = req; });
+const realClick = (x, y) => realInput({ x, y });
+const realRight = (x, y) => realInput({ type: 'right', x, y });
+const realMove = (x, y) => realInput({ type: 'move', x, y });
+const realKey = (key) => realInput({ type: 'key', key });
+const realType = (text) => realInput({ type: 'type', text });
+const realDrag = (points) => realInput({ type: 'drag', points });
+const center = (e) => { const b = e.getBoundingClientRect(); return [b.left + b.width / 2, b.top + b.height / 2]; };
+const clickEl = (e) => realClick(...center(e));
+const shown = (e) => e.isConnected && getComputedStyle(e).display !== 'none';
+const labels = (menu) => [...menu.querySelectorAll('[role=menuitem]')].map((b) => b.firstChild.textContent);
+
+const canvas = document.getElementById('c');
+const host = document.getElementById('host');
+const chart = await FerroChart.create(canvas, { renderer });
+chart.setCrosshairMode('normal');
+const s = chart.addCandlestickSeries();
+const data = randomWalk(11, 200, 0, 60_000);
+s.setData(data);
+await frames(4);
+const last = data.close[data.close.length - 1];
+const lastBar = () => { const i = data.close.length - 1; return { open: data.open[i], high: data.high[i], low: data.low[i], close: data.close[i], ...(data.volume && { volume: data.volume[i] }) }; };
+const box = canvas.getBoundingClientRect();
+// The plot's right edge: the price axis starts where coordinates stop mapping.
+let plotRight = 0;
+const layer = chart.addLayer({ position: 'overlay', pane: chart.mainPane, build: (ctx) => { plotRight = ctx.rect.x + ctx.rect.width; return []; } });
+await frames();
+
+async function orderButton() {
+  const orders = [];
+  let answer = async () => {};
+  const ob = createOrderButton(chart, s, {
+    canvas, lastPrice: () => last, quantity: 2, priceStep: 0.01, onOrder: (i) => { orders.push(i); return answer(); },
+  });
+  check('order button needs options', [() => createOrderButton(chart, s, {}), () => createOrderButton(chart, s, { canvas, lastPrice: () => 1, onOrder() {}, quantity: -1 })]
+    .every((f) => { try { f(); return false; } catch (e) { return e instanceof TypeError; } }));
+  const yBelow = s.priceToCoordinate(last) + 40;
+  await realMove(box.left + 200, box.top + yBelow);
+  await realMove(box.left + 205, box.top + yBelow);
+  await frames();
+  const pb = ob.plus.getBoundingClientRect();
+  check('plus at the crosshair, left of the price axis', shown(ob.plus) && pb.right <= box.left + plotRight + 0.5 && pb.right > box.left + plotRight - 30
+    && Math.abs(pb.top + pb.height / 2 - (box.top + yBelow)) <= 1.5, JSON.stringify({ pb, plotRight, yBelow }));
+  // Onto the "+": it stays although the crosshair leaves.
+  const pc = center(ob.plus);
+  const evs = [];
+  const log = (e) => evs.push(e.point ? Math.round(e.point.y) : null);
+  chart.on('crosshairMove', log);
+  ob.plus.addEventListener('pointerenter', () => evs.push('enter'));
+  ob.plus.addEventListener('pointerleave', () => evs.push('leave'));
+  await realMove(...pc);
+  await wait(300);
+  chart.off('crosshairMove', log);
+  check('plus stays under the pointer', shown(ob.plus), `${JSON.stringify(pc)} ${JSON.stringify(ob.plus.getBoundingClientRect())} ${evs}`);
+  await clickEl(ob.plus);
+  await frames();
+  check('menu below the last price', shown(ob.menu) && labels(ob.menu).join() === 'Buy limit,Sell stop'
+    && document.activeElement === ob.menu.querySelector('[role=menuitem]'), labels(ob.menu));
+  const mb = ob.menu.getBoundingClientRect();
+  check('menu inside the plot', mb.left >= box.left && mb.right <= box.left + plotRight && mb.top >= box.top && mb.bottom <= box.bottom, JSON.stringify(mb));
+  await realKey('ArrowDown');
+  await realKey('Enter');
+  await frames();
+  const want = Math.round(s.coordinateToPrice(yBelow) * 100) / 100;
+  check('keyboard sends a stop', orders.length === 1 && orders[0].side === 'sell' && orders[0].type === 'stop' && orders[0].quantity === 2
+    && Math.abs(orders[0].price - want) <= 0.02 && Math.round(orders[0].price * 100) / 100 === orders[0].price && !shown(ob.menu), `${JSON.stringify(orders)} want ${want} menu ${shown(ob.menu)} ${labels(ob.menu)}`);
+
+  // Right click on empty plot above the last price; a rejection is shown.
+  const yAbove = s.priceToCoordinate(last) - 40;
+  let prevented = null;
+  const spy = (e) => { prevented = e.defaultPrevented; };
+  canvas.addEventListener('contextmenu', spy);
+  await realMove(box.left + 150, box.top + yAbove);
+  await frames();
+  await realRight(box.left + 150, box.top + yAbove);
+  await frames();
+  check('right click opens the menu', prevented === true && shown(ob.menu) && labels(ob.menu).join() === 'Sell limit,Buy stop', `${prevented} ${labels(ob.menu)}`);
+  answer = async () => { throw new Error('no margin'); };
+  await clickEl(ob.menu.querySelector('[role=menuitem]'));
+  await frames();
+  check('rejection shown, menu stays', orders.length === 2 && orders[1].side === 'sell' && orders[1].type === 'limit' && shown(ob.menu)
+    && ob.menu.textContent.includes('no margin') && !ob.menu.querySelector('[role=menuitem]').disabled, ob.menu.textContent);
+  let release;
+  answer = () => new Promise((r) => { release = r; });
+  await clickEl(ob.menu.querySelector('[role=menuitem]'));
+  await clickEl(ob.menu.querySelector('[role=menuitem]'));
+  check('no second order while one is pending', orders.length === 3 && ob.menu.querySelector('[role=menuitem]').disabled);
+  release();
+  await frames();
+  check('menu closes when sent', !shown(ob.menu));
+
+  // Escape and panning close it.
+  await realMove(box.left + 150, box.top + yAbove);
+  await realRight(box.left + 150, box.top + yAbove);
+  await realKey('Escape');
+  check('escape closes', !shown(ob.menu));
+  await realRight(box.left + 150, box.top + yAbove);
+  await realDrag([[box.left + 480, box.top + 250], [box.left + 440, box.top + 250], [box.left + 400, box.top + 250]]);
+  await frames();
+  check('panning closes', !shown(ob.menu));
+  // New bars move the view but leave the menu open; the wheel closes it.
+  await realRight(box.left + 150, box.top + yAbove);
+  s.update({ ...lastBar(), time: Number(data.time[data.time.length - 1]) + 60_000 });
+  await frames(4);
+  check('a new bar keeps the menu', shown(ob.menu));
+  await realInput({ type: 'wheel', x: box.left + 450, y: box.top + 250, dy: -100 });
+  await frames();
+  check('wheel zoom closes', !shown(ob.menu));
+  await wait(800);
+  // Let the kinetic scroll stop before taking coordinates.
+  await wait(1500);
+  await frames();
+
+  // Not on a drawing, nor on the price axis: the page's menu.
+  const hp = s.coordinateToPrice(200);
+  const id = chart.drawings.add({ kind: 'horizontal_line', anchors: [{ time: Number(data.time[100]), price: hp }] });
+  await frames();
+  const yLine = s.priceToCoordinate(hp);
+  await realMove(box.left + 120, box.top + yLine);
+  await frames();
+  prevented = null;
+  await realRight(box.left + 120, box.top + yLine);
+  const cursors = [];
+  for (const dy of [-8, 0]) { await realMove(box.left + 300, box.top + yLine + dy); await frames(); cursors.push(canvas.style.cursor); }
+  check('right click on a drawing is left alone', prevented === false && !shown(ob.menu) && cursors.join() === 'crosshair,pointer', `${prevented} ${cursors} ${yLine} ${JSON.stringify(chart.drawings.get(id))}`);
+  await realMove(box.left + plotRight + 15, box.top + 100);
+  prevented = null;
+  await realRight(box.left + plotRight + 15, box.top + 100);
+  check('right click on the price axis is left alone', prevented === false && !shown(ob.menu), String(prevented));
+  chart.drawings.remove(id);
+
+  check('open() from code', ob.open(last * 0.99) && labels(ob.menu).join() === 'Buy limit,Sell stop');
+  ob.close();
+  ob.destroy();
+  ob.destroy();
+  await realMove(box.left + 150, box.top + yAbove);
+  prevented = null;
+  await realRight(box.left + 150, box.top + yAbove);
+  check('destroyed: nothing left', !ob.plus.isConnected && !ob.menu.isConnected && prevented === false && !document.querySelector('.ferrochart-order-plus'));
+  canvas.removeEventListener('contextmenu', spy);
+  await realKey('Escape');
+}
+
+async function quickTrade() {
+  const orders = [];
+  let answer = async () => {};
+  const qt = createQuickTrade(chart, { canvas, quantity: 1, quantityStep: 0.1, onOrder: (i) => { orders.push(i); return answer(); } });
+  await frames(4);
+  const [sell, buy] = qt.element.querySelectorAll('button');
+  check('disabled without a quote', sell.disabled && buy.disabled);
+  qt.setQuote({ bid: 99.5, ask: 100 });
+  check('quote shown', !buy.disabled && buy.textContent === 'Buy100' && sell.textContent === 'Sell99.5' && qt.element.textContent.includes('Spread 0.5'), qt.element.textContent);
+  const eb = qt.element.getBoundingClientRect();
+  check('panel over the plot, off the price axis', eb.left >= box.left && eb.top >= box.top && eb.right <= box.left + plotRight, JSON.stringify(eb));
+  await clickEl(buy);
+  check('first click asks to confirm', orders.length === 0 && buy.textContent.startsWith('Confirm'));
+  await clickEl(buy);
+  check('second click sends', orders.length === 1 && JSON.stringify(orders[0]) === '{"side":"buy","type":"market","quantity":1}', JSON.stringify(orders));
+  await clickEl(sell);
+  await realKey('Escape');
+  check('escape cancels', sell.textContent.startsWith('Sell') && orders.length === 1);
+  await clickEl(sell);
+  await wait(3200);
+  check('confirm times out', sell.textContent.startsWith('Sell'));
+  const input = qt.element.querySelector('input');
+  await clickEl(input);
+  input.select();
+  await realType('2.37');
+  await realKey('Enter');
+  input.blur();
+  await frames();
+  check('quantity rounded down to the step', qt.quantity === 2.3 && input.value === '2.3', `${qt.quantity} ${input.value}`);
+  answer = async () => { throw new Error('market closed'); };
+  await clickEl(sell);
+  await clickEl(sell);
+  await frames();
+  check('rejection shown', orders.length === 2 && orders[1].side === 'sell' && orders[1].quantity === 2.3 && qt.element.textContent.includes('market closed') && !sell.disabled);
+  let release;
+  answer = () => new Promise((r) => { release = r; });
+  await clickEl(sell);
+  await clickEl(sell);
+  check('disabled while pending', orders.length === 3 && sell.disabled && buy.disabled);
+  release();
+  await frames();
+  check('enabled again', !sell.disabled);
+  qt.setQuote(null);
+  check('no quote disables', sell.disabled && sell.textContent === 'Sell—');
+  qt.setQuote({ bid: 99.5, ask: 100 });
+  // A narrow chart: the panel stays off the price axis.
+  host.style.width = '360px';
+  await frames(6);
+  await frames(4);
+  const nb = qt.element.getBoundingClientRect();
+  const cb = canvas.getBoundingClientRect();
+  check('narrow: off the price axis', nb.right <= cb.left + plotRight + 0.5 && nb.left >= cb.left, JSON.stringify({ nb, plotRight }));
+  host.style.width = '600px';
+  qt.destroy();
+  qt.destroy();
+  check('quick trade destroyed', !qt.element.isConnected && !document.querySelector('.ferrochart-quick-trade'));
+}
+
+async function lineTrigger() {
+  // Bars with a gap of an hour after bar 100.
+  const n = 200;
+  const times = Array.from({ length: n }, (_, i) => i * 60_000 + (i > 100 ? 3_600_000 : 0));
+  const walk = randomWalk(5, n, 0, 60_000);
+  s.setData({ ...walk, time: times });
+  chart.fitContent();
+  await frames(4);
+  // x from the core (a layer's timeToX) against the logical index from JS.
+  const probe = [times[50], times[50] + 30_000, times[100] + 1_000_000, times[101] - 1, times[n - 1] + 90_000, times[n - 1] + 600_000, times[0] - 120_000];
+  let coreX = null;
+  const lay = chart.addLayer({ position: 'overlay', pane: chart.mainPane, build: (ctx) => { coreX = probe.map((t) => ctx.timeToX(t)); return []; } });
+  chart.invalidateLayer(lay);
+  await frames();
+  const jsX = probe.map((t) => chart.logicalToCoordinate(logicalIndexOf(chart, t)));
+  check('logical index like the core', coreX && jsX.every((x, i) => Math.abs(x - coreX[i]) < 0.01), JSON.stringify({ coreX, jsX }));
+  chart.removeLayer(lay);
+
+  // The line's value lies on the drawn line, on a linear and a log scale.
+  const a = { time: times[60], price: walk.low[60] };
+  const b = { time: times[140], price: walk.high[140] * 1.02 };
+  const id = chart.drawings.add({ kind: 'extended_line', anchors: [a, b] });
+  const t = createLineTrigger(chart, id, { onTrigger() {} });
+  for (const mode of ['normal', 'logarithmic']) {
+    chart.applyPriceScaleOptions({ mode });
+    await frames(4);
+    const xy = (p) => [chart.logicalToCoordinate(logicalIndexOf(chart, p.time)), s.priceToCoordinate(p.price)];
+    const [[xa, ya], [xb, yb]] = [xy(a), xy(b)];
+    const errs = [times[80], times[120], times[100] + 1_800_000, times[n - 1] + 300_000].map((time) => {
+      const x = chart.logicalToCoordinate(logicalIndexOf(chart, time));
+      return Math.abs(s.priceToCoordinate(t.lineAt(time)) - (ya + ((x - xa) / (xb - xa)) * (yb - ya)));
+    });
+    check(`line value on the drawn line (${mode})`, errs.every((e) => e < 0.05), JSON.stringify(errs));
+  }
+  chart.applyPriceScaleOptions({ mode: 'normal' });
+  t.destroy();
+  chart.drawings.remove(id);
+  await frames(4);
+
+  // Dragging a line over the price does not fire; the price crossing it does.
+  const fired = [];
+  const p0 = s.coordinateToPrice(120);
+  const hid = chart.drawings.add({ kind: 'horizontal_line', anchors: [{ time: times[150], price: p0 }] });
+  const ht = createLineTrigger(chart, hid, { onTrigger: (e) => fired.push(e) });
+  const price = s.coordinateToPrice(160);
+  const last = times[n - 1];
+  ht.update(last, price);
+  chart.drawings.select(hid);
+  await frames();
+  await realDrag([[box.left + 300, box.top + 120], [box.left + 300, box.top + 160], [box.left + 300, box.top + 200]]);
+  await frames(4);
+  const moved = chart.drawings.get(hid).anchors[0].price;
+  check('dragged line does not fire', moved < price && ht.update(last, price) === false && fired.length === 0, `${moved} ${price}`);
+  check('the price crossing it fires', ht.update(last, moved - 0.01) === true && fired.length === 1 && fired[0].line === moved && !ht.active, JSON.stringify(fired));
+  const rid = chart.drawings.add({ kind: 'trend_line', anchors: [a, b] });
+  const rt = createLineTrigger(chart, rid, { onTrigger() {} });
+  chart.drawings.remove(rid);
+  check('removed drawing: inactive', !rt.active && rt.update(last, 1) === false);
+  rt.destroy();
+  ht.destroy();
+  chart.drawings.remove(hid);
+}
+
+if (new URLSearchParams(location.search).has('touch')) {
+  // Driven by touch.mjs: an order button only; the orders are kept for it.
+  window.__orders = [];
+  window.__plotRight = plotRight;
+  window.__last = last;
+  window.__orderButton = createOrderButton(chart, s, {
+    canvas, lastPrice: () => last, quantity: 1, priceStep: 0.01, onOrder: (i) => { window.__orders.push(i); },
+  });
+  window.__chartObj = chart;
+  window.__ready = true;
+} else {
+  try {
+    await orderButton();
+    await quickTrade();
+    await lineTrigger();
+  } catch (e) {
+    check('no exception', false, e.stack ?? e);
+  }
+  chart.removeLayer(layer);
+  window.__results = results;
+}
+</script>

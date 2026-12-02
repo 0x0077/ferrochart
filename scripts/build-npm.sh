@@ -14,7 +14,7 @@ pkg=crates/ferrochart-wasm/pkg
 cp LICENSE-APACHE "$pkg/"
 # lightweight-charts compatibility layer: '@ferrochart/core/lightweight-charts'.
 # The entry point (index.js: init on first create) is hand-written too.
-for f in index.js index.d.ts lightweight-charts.js lightweight-charts.d.ts trading.js trading.d.ts; do
+for f in index.js index.d.ts lightweight-charts.js lightweight-charts.d.ts trading.js trading.d.ts trading-trigger.js trading-trigger.d.ts; do
     cp "crates/ferrochart-wasm/js/$f" "$pkg/$f"
 done
 rm -f "$pkg/.gitignore"
@@ -43,6 +43,7 @@ const out = {
       default: './lightweight-charts.js',
     },
     './trading': { types: './trading.d.ts', default: './trading.js' },
+    './trading-trigger': { types: './trading-trigger.d.ts', default: './trading-trigger.js' },
   },
   sideEffects: p.sideEffects ?? false,
   files: [
@@ -54,6 +55,8 @@ const out = {
       'lightweight-charts.d.ts',
       'trading.js',
       'trading.d.ts',
+      'trading-trigger.js',
+      'trading-trigger.d.ts',
       'README.md',
       'LICENSE-APACHE',
     ]),

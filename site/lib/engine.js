@@ -14,9 +14,14 @@ const WASM_VERSION = process.env.NEXT_PUBLIC_WASM_VERSION ?? '';
 const versioned = (file) => `/wasm/${file}${WASM_VERSION ? `?v=${WASM_VERSION}` : ''}`;
 const ENGINE_URL = versioned('ferrochart_wasm.js');
 const WASM_URL = versioned('ferrochart_wasm_bg.wasm');
-/** `@ferrochart/core/trading`, loaded for the examples that use it. */
-const TRADING_URL = versioned('trading.js');
-const TRADING = ['createTradeTicket', 'createTradingLines', 'riskQuantity'];
+/** `@ferrochart/core/trading` and `/trading-trigger`: the functions of each,
+ * loaded for the examples that use them. */
+const TRADING_MODULES = [
+  [versioned('trading.js'), ['createTradeTicket', 'createTradingLines', 'riskQuantity', 'createOrderButton', 'createQuickTrade',
+    'ladderOrders', 'trailingStop', 'liquidationPrice', 'tradeMarkers']],
+  [versioned('trading-trigger.js'), ['createLineTrigger', 'logicalIndexOf']],
+];
+const TRADING = TRADING_MODULES.flatMap(([, names]) => names);
 
 let booted = null;
 
@@ -128,9 +133,10 @@ const MAIN_SHARE = 72;
 export async function run(demo, canvas, { onCreate } = {}) {
   prefetch(demo.code);
   const { FerroChart, FerroPlot } = await boot();
-  const trading = TRADING.some((n) => demo.code.includes(n))
-    ? await import(/* webpackIgnore: true */ /* turbopackIgnore: true */ TRADING_URL)
-    : {};
+  const trading = {};
+  for (const [url, names] of TRADING_MODULES) {
+    if (names.some((n) => demo.code.includes(n))) Object.assign(trading, await import(/* webpackIgnore: true */ /* turbopackIgnore: true */ url));
+  }
   const forced = forcedRenderer();
   const made = [];
   const gated = (Engine) => ({

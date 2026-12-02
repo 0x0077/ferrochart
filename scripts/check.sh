@@ -25,6 +25,9 @@ step "test (core + indicators, feature rayon)"
 cargo test -p ferrochart-core --features testing,serde,rayon
 cargo test -p ferrochart-indicators --features ferrochart-core/rayon
 
+step "trading module (pure functions, node)"
+node tests/web/trading-unit.mjs
+
 step "C ABI (header, C and C++ smoke tests)"
 scripts/test-ffi-c.sh
 if command -v dotnet >/dev/null; then

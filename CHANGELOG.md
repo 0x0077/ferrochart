@@ -7,6 +7,28 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+More trading tools (M6.7), in `@ferrochart/core/trading` and
+`@ferrochart/core/trading-trigger`.
+
+### Added
+
+- **Order button.** `createOrderButton`: a "+" beside the price axis and a
+  right click on the plot open a menu of limit and stop orders at that price.
+- **Buy and sell buttons.** `createQuickTrade`: market orders at the bid and
+  ask, with the spread, a quantity and a confirmation click.
+- **Line triggers.** `@ferrochart/core/trading-trigger`, a separate entry:
+  `createLineTrigger` fires when the price touches or crosses a trend line,
+  ray, extended or horizontal line, or a bar closes through it, for orders
+  and alerts; `logicalIndexOf` gives a time's logical index.
+- **Ladder orders.** `ladderOrders` splits a quantity into evenly spaced
+  limit orders (flat, linear or geometric), never more than the total.
+- **Trailing stop.** `trailingStop`: a stop that follows the price by a
+  distance or a percentage, with an optional activation price.
+- **Liquidation price.** `liquidationPrice` (linear, isolated margin, an
+  estimate) and the `'liquidation'` kind of `createTradingLines`.
+- **Trade markers.** `tradeMarkers` turns fills into markers at their
+  price, merged per bar and side at the average price.
+
 ## [0.7.0] - 2026-12-02
 
 Chart trading: size a position by risk, place it from the chart and drag its

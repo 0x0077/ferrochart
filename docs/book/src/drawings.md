@@ -444,7 +444,9 @@ buttons.
 ## Chart trading
 
 Long and short positions can show a size, and the optional module
-`@ferrochart/core/trading` adds an order ticket and order lines. The tools only
+`@ferrochart/core/trading` adds an order ticket, order lines, an order button,
+buy and sell buttons, ladder orders, trailing stops, liquidation prices and
+trade markers. The tools only
 report **intents**: what the user wants to do. They make no network requests
 and keep no accounts or credentials. Sending orders, signing them and checking
 risk belong to your application.
@@ -515,12 +517,12 @@ lines](markers.md#price-lines) for orders, positions, take profits and stops.
 | Line field | Meaning |
 |---|---|
 | `id` | Your own id, a string or a number |
-| `kind` | `'order'`, `'position'`, `'takeProfit'` or `'stopLoss'` |
+| `kind` | `'order'`, `'position'`, `'takeProfit'`, `'stopLoss'` or `'liquidation'` (solid orange) |
 | `price` | Price, must be finite |
 | `quantity` | Shown in the default title |
 | `title` | Text at the right end; by default the kind and quantity |
 | `color` | By default the color of the kind |
-| `draggable` | Default `true`, `false` for positions |
+| `draggable` | Default `true`, `false` for positions and liquidations |
 
 When the user drops a line, `onModify({ id, kind, from, price })` is called.
 The line cannot be dragged again until the returned promise settles. A
@@ -528,9 +530,209 @@ rejection or `false` puts the line back to `from`; `onError(error, id)` receives
 a rejection. Lines that you `set` or remove in the meantime keep your state.
 Without `onModify`, lines cannot be dragged. `priceStep` rounds dragged prices.
 
+### Order button
+
+`createOrderButton(chart, series, options)` shows a "+" at the crosshair's
+height, beside the price axis of the main pane. Tapping it, or right-clicking
+an empty part of the plot, opens a menu with the two orders that make sense at
+that price: below the last price a buy limit and a sell stop, above it a sell
+limit and a buy stop, at it a buy limit and a sell limit. A right click on a
+drawing, a price line or an axis is left to the page. On touch screens a long
+press shows the crosshair and the "+", which stay after the finger lifts.
+
+| Option | Meaning |
+|---|---|
+| `canvas` | The chart's canvas; its parent should be positioned. Required |
+| `lastPrice()` | The last traded price; nothing is offered while it is not positive. Required |
+| `onOrder(intent)` | Receives `{ side, type: 'limit' \| 'stop', price, quantity }`. The menu waits for the returned promise and shows the message of a rejection. Required |
+| `quantity` | A number, or a function that returns one (e.g. from your own field); items are disabled while it is not positive. Required |
+| `priceStep` | Prices are rounded to a multiple of this and shown with its decimals |
+| `formatPrice(price)` | Text of a price in the menu |
+| `text` | Translations: `buyLimit`, `sellLimit`, `buyStop`, `sellStop`, `add` (the accessible name of the "+"), `failed` |
+
+The menu has `role="menu"`: the arrow keys move, Enter chooses, and Escape, a
+click outside or panning the chart close it. `open(price)` opens it from your
+own control and `close()` closes it.
+
+### Buy and sell buttons
+
+`createQuickTrade(chart, options)` puts a sell button (at the bid) and a buy
+button (at the ask) over the top left of the plot, with the spread and a
+quantity field between them. Each click sends a market order `{ side, type:
+'market', quantity }` to `onOrder`. Prices come from your feed through
+`setQuote({ bid, ask })`; without a quote (`setQuote(null)`) or a quantity
+the buttons are disabled. By default the first click arms a button (it reads
+Confirm) and a second click within 3 seconds sends; Escape cancels. Pass
+`confirm: false` to send on the first click.
+
+| Option | Meaning |
+|---|---|
+| `canvas` | The chart's canvas; its parent should be positioned. Required |
+| `onOrder(intent)` | Sends the order; the buttons wait for the returned promise and show the message of a rejection. Required |
+| `quantity` | Initial quantity; the user can change it, and `quantity` reads or sets it |
+| `quantityStep` | Typed quantities are rounded down to a multiple of this |
+| `confirm` | Default `true` |
+| `priceStep` | Prices are shown with its decimals; by default with 6 significant digits |
+| `formatPrice(price)` | Text of the bid, the ask and the spread; overrides `priceStep` |
+| `text` | Translations: `buy`, `sell`, `confirm`, `quantity`, `spread`, `failed` |
+
+```ts
+import { createOrderButton, createQuickTrade } from '@ferrochart/core/trading';
+
+let last = 0;
+const quick = createQuickTrade(chart, { canvas, quantity: 1, quantityStep: 0.001, onOrder: (i) => send('/orders', i) });
+const button = createOrderButton(chart, candles, {
+  canvas, priceStep: 0.5, lastPrice: () => last, quantity: () => quick.quantity, onOrder: (i) => send('/orders', i),
+});
+feed.onquote = ({ bid, ask, price }) => {
+  last = price;
+  quick.setQuote({ bid, ask });
+};
+```
+
+### Line triggers
+
+The optional module `@ferrochart/core/trading-trigger` fires when the price
+reaches or crosses a drawn line: an order or an alert, depending on what your
+`onTrigger` does. `createLineTrigger(chart, drawingId, options)` watches a
+`trend_line` (between its anchors), `ray` (from the first anchor through the
+second), `extended_line`, `horizontal_line` or `horizontal_ray` (from its
+anchor on). Other kinds throw a `TypeError`.
+
+Call `update(time, price)` with each price, where `time` is usually the opening
+time of its bar; it returns whether the trigger fired. The line's price at a
+time follows the chart: straight between bars and beyond the data as drawn,
+and straight in log price on a logarithmic scale. `lineAt(time)` returns it,
+or `null` outside a segment or ray.
+
+| Option | Meaning |
+|---|---|
+| `mode` | `'touch'` (default): the price reaches or crosses the line. `'crossUp'`: from below to on or above it. `'crossDown'`: from above to on or below it. `'close'`: only updates with `closed` true (`update(time, price, true)`) count, and the close is on the other side than the last one |
+| `once` | Default `true`: the trigger stops after firing (`active` becomes `false`) |
+| `onTrigger(event)` | Receives `{ drawing, mode, time, price, line }`. Called synchronously; what it throws goes to the caller of `update`. Required |
+
+The first update only takes a base, and so does the first update after the
+price was outside the segment and the first one after the user moved the
+line: dragging a line over the price does not fire it. A removed drawing makes
+the trigger inactive. `destroy()` removes its listeners.
+
+```ts
+import { createLineTrigger } from '@ferrochart/core/trading-trigger';
+
+const breakout = createLineTrigger(chart, lineId, {
+  mode: 'crossUp',
+  onTrigger: ({ price }) => send('/orders', { side: 'buy', type: 'market', quantity: 1, price }),
+});
+const alert = createLineTrigger(chart, supportId, {
+  mode: 'close',
+  once: false,
+  onTrigger: ({ line }) => new Notification(`Closed through ${line.toFixed(2)}`),
+});
+feed.ontick = ({ barTime, price }) => breakout.update(barTime, price);
+feed.onclose = (bar) => alert.update(bar.time, bar.close, true);
+```
+
+`logicalIndexOf(chart, time)`, from the same module, gives the logical index of
+any time by the same rules.
+
+### Ladder orders
+
+`ladderOrders(options)` splits a quantity into `count` (1–1000) limit orders
+evenly spaced from `from`, the price nearest the market, to `to`. It returns
+intents `{ side, type: 'limit', price, quantity }` and sends nothing; preview
+them with order lines before sending.
+
+| Option | Meaning |
+|---|---|
+| `side` | `'buy'` or `'sell'` |
+| `from`, `to` | Prices of the first (nearest) and last (farthest) orders |
+| `count` | Number of orders, 1–1000 |
+| `total` | Quantity shared by the orders; their sum never exceeds it |
+| `distribution` | `'flat'` (default, equal), `'linear'` (1, 2, …, n) or `'geometric'` (`ratio` to the power k) |
+| `ratio` | Of `'geometric'`; default 1.5 |
+| `priceStep` | Prices are rounded to a multiple of this |
+| `quantityStep` | Quantities are rounded down to a multiple of this; the remainder goes to the farthest order |
+
+Orders that round to the same price are merged and orders with no quantity are
+dropped, so there may be fewer than `count`. For a grid, call it once below the
+market and once above. Re-placing filled grid orders is your application's.
+
+```ts
+import { ladderOrders } from '@ferrochart/core/trading';
+
+ladderOrders({ side: 'buy', from: 99, to: 95, count: 5, total: 1, distribution: 'linear', quantityStep: 0.01 });
+// 99 × 0.06, 98 × 0.13, 97 × 0.2, 96 × 0.26, 95 × 0.35
+```
+
+### Trailing stop
+
+`trailingStop(options)` keeps a stop at `distance` (a price difference) or
+`percent` (1 = 1%) from the market. `update(price)` returns the new stop when it
+moved, else `null`; `stop` and `active` read the state. The stop only moves in
+the position's favour, below the price for a long (`side: 'buy'`) and above it
+for a short. With `activation` it starts to trail when the price reaches that
+level; `stop` is the initial stop; `priceStep` rounds stops away from the
+market. Prices that are not positive and finite are ignored.
+
+```ts
+import { trailingStop } from '@ferrochart/core/trading';
+
+// `send` and `lines` as in the example at the end of this chapter.
+const trail = trailingStop({ side: 'buy', distance: 2, activation: 105, stop: 95, priceStep: 0.5 });
+socket.onmessage = async ({ data }) => {
+  const stop = trail.update(JSON.parse(data).price);
+  if (stop !== null) {
+    await send('/orders/modify', { id: 'sl', price: stop });
+    lines.set({ id: 'sl', kind: 'stopLoss', price: stop });
+  }
+};
+```
+
+### Liquidation price
+
+`liquidationPrice({ side, entry, quantity, margin, maintenanceRate })`
+estimates where a linear contract with isolated margin is liquidated, with one
+maintenance margin rate and no fees: `(entry − margin / quantity) / (1 −
+maintenanceRate)` for a long, `(entry + margin / quantity) / (1 +
+maintenanceRate)` for a short. It returns `null` when the result is not
+positive. Exchanges differ (fees, margin tiers, cross margin), so prefer the
+price your exchange reports and use this for previews.
+
+```ts
+import { liquidationPrice } from '@ferrochart/core/trading';
+
+// 10× long: 1 BTC at 60,000 with 6,000 margin, 0.5% maintenance.
+const liq = liquidationPrice({ side: 'buy', entry: 60_000, quantity: 1, margin: 6_000, maintenanceRate: 0.005 });
+if (liq !== null) lines.set({ id: 'liq', kind: 'liquidation', price: liq }); // ≈ 54,271
+```
+
+### Trade markers
+
+`tradeMarkers(fills, options?)` turns fills `{ id?, time, price, quantity, side }`
+into [markers](markers.md) at their price: an arrow up for buys and down for
+sells. Fills of the same bar and side are merged at their average price,
+weighted by quantity, and each marker keeps its fills in `fills`, which `click`
+and `markerHover` hand back. An integer `id` of a marker's first fill becomes
+the marker's `id`. `setMarkers` replaces all markers of a series, so merge them
+with your own.
+
+| Option | Meaning |
+|---|---|
+| `times` | Opening times of the bars, ascending (e.g. your `time` column). Fills are moved to the bar they happened in, and fills before the first bar are dropped. Without it only fills at the same time are merged |
+| `buyColor`, `sellColor` | Default `'#26a69a'` and `'#ef5350'` |
+| `size` | Diameter in CSS px, 4–64 |
+| `text` | `(m) => string` with `side`, `price`, `quantity` and `fills`; default `'B 2'` or `'S 2'`; `false` for none |
+
+```ts
+import { tradeMarkers } from '@ferrochart/core/trading';
+
+candles.setMarkers([...myMarkers, ...tradeMarkers(fills, { times: bars.time })]);
+```
+
 ### Example: from position to order
 
-Call `destroy()` on the ticket and the lines before `chart.destroy()`.
+Call `destroy()` on the ticket, the lines, the triggers and the other tools before
+`chart.destroy()`.
 
 ```ts
 import { FerroChart } from '@ferrochart/core';

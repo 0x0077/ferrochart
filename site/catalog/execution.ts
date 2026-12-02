@@ -7,6 +7,33 @@ const LEGEND = `const legend = (pane, items) => chart.addLayer({ pane, position:
   { type: 'text', x: ctx.rect.x + 28, y: ctx.rect.y + 8 + i * 16, text, color: '#c9d1e0', size: 11 },
 ]) });`;
 
+/**
+ * Bar replay with `setData` and `update`: all but the last 40 bars, then
+ * `step()` moves the forming bar; the example defines `restart()`.
+ */
+const REPLAY = `// Bar replay with setData and update: all but the last 40 bars, then each
+// step() moves the forming bar a little; it closes on its 4th tick. At the end
+// of the data the replay starts over (restart() resets the example).
+const n = bars.time.length, START = n - 40, TICKS = 4;
+const head = (k) => Object.fromEntries(Object.entries(bars).map(([key, v]) => [key, v.slice(0, k)]));
+const candles = chart.addCandlestickSeries();
+candles.setData(head(START));
+let next = START, tick = 0, forming = null;
+function step() {
+  if (next === n) { next = START; candles.setData(head(START)); restart(); }
+  const i = next, t = ++tick, closed = t === TICKS, o = bars.open[i];
+  const noise = (Math.random() - 0.5) * (bars.high[i] - bars.low[i]) * 0.5;
+  const price = closed ? bars.close[i] : Math.round((o + (bars.close[i] - o) * t / TICKS + noise) * 10) / 10;
+  if (t === 1) forming = { time: bars.time[i], open: o, high: o, low: o };
+  forming = { ...forming, high: Math.max(forming.high, price), low: Math.min(forming.low, price), close: price, volume: bars.volume[i] * t / TICKS };
+  candles.update(forming);
+  if (closed) { next++; tick = 0; }
+  return { time: bars.time[i], price, closed };
+}`;
+
+/** `ui(tag, css, parent?)`: an element over the chart, removed by the example's `stop`. */
+const UI = 'const ui = (tag, css, parent = canvas.parentElement) => parent.appendChild(Object.assign(document.createElement(tag), { style: css }));';
+
 export const execution: Category = {
   id: 'execution',
   title: 'Execution & trade review',
@@ -145,6 +172,222 @@ const ticket = createTradeTicket(chart, candles, {
 const stop = () => { resized.disconnect(); ticket.destroy(); lines.destroy(); bar.remove(); panel.remove(); canvas.style.cssText = css; };`,
       about: 'Trade from the chart, as a paper simulation. Select a long or short position, set the amount at risk and the quantity follows from the distance to the stop; Place order hands the page an intent with side, entry, target, stop and quantity. The placed position then has price lines, and dragging TP or SL asks the page first: a refused change puts the line back. The engine connects to no exchange and sends nothing.',
       api: ['createTradeTicket', 'createTradingLines', 'priceLineDrag', "drawings.add('long_position')"],
+    },
+    {
+      id: 'order-button',
+      title: 'Order from the price axis',
+      group: 'Trade review',
+      code: `${create()}
+${bars({ interval: '15m', count: 400 })}
+${REPLAY}
+chart.setVisibleLogicalRange(START - (canvas.clientWidth < 480 ? 30 : 60), n + 3);
+// Room above the bars for the buttons, and below them for buy orders.
+chart.applyPriceScaleOptions({ margins: { top: 0.24, bottom: 0.16 } });
+// Paper trading: orders "fill" in this page against the replayed price and go
+// nowhere else. A real page sends each intent to its own server here.
+const answer = () => new Promise((r) => setTimeout(r, 250)); // the server's reply
+let now = { time: bars.time[START - 1], price: bars.close[START - 1] };
+const quote = () => ({ bid: now.price - 2.5, ask: now.price + 2.5 });
+${UI}
+const bar = ui('div', 'position:absolute;left:12px;right:84px;top:60px;display:flex;flex-wrap:wrap;gap:8px;align-items:center;z-index:2;pointer-events:none');
+const ladder = ui('button', 'font:600 12px system-ui;color:#fff;background:#2962ff;border:0;border-radius:5px;padding:6px 12px;cursor:pointer;pointer-events:auto', bar);
+ladder.textContent = 'Ladder';
+const note = ui('span', 'font:500 12px system-ui;color:#8b93a7;flex:1 1 150px', bar);
+const say = (text) => { note.textContent = \`Paper trading · \${text}\`; };
+say('Right-click the chart, or use the + beside the price axis.');
+
+// Open orders are lines; a fill removes the line and adds a marker.
+const lines = createTradingLines(chart, candles);
+const orders = new Map(), fills = [];
+let seq = 0;
+const label = (o) => \`\${o.side === 'buy' ? 'Buy' : 'Sell'} \${o.type} \${o.quantity}\`;
+const place = (o) => { orders.set(++seq, o); lines.set({ id: seq, kind: 'order', price: o.price, title: label(o) }); };
+const show = () => candles.setMarkers(tradeMarkers(fills, { times: bars.time }));
+const fill = (side, price, quantity) => { fills.push({ time: now.time, side, price, quantity }); show(); };
+
+// Market orders at the bid or ask; the second click confirms.
+const quick = createQuickTrade(chart, {
+  canvas, quantity: 0.1, quantityStep: 0.001, priceStep: 0.5,
+  async onOrder({ side, quantity }) {
+    await answer();
+    const price = side === 'buy' ? quote().ask : quote().bid;
+    fill(side, price, quantity);
+    say(\`\${side === 'buy' ? 'Bought' : 'Sold'} \${quantity} at \${price}.\`);
+  },
+});
+// Limit and stop orders at a price: the "+" or a right click.
+const button = createOrderButton(chart, candles, {
+  canvas, priceStep: 0.5, lastPrice: () => now.price, quantity: () => quick.quantity,
+  async onOrder(o) {
+    await answer();
+    place(o);
+    say(\`\${label(o)} at \${o.price} placed.\`);
+  },
+});
+// Five buy limits below the market, larger the farther they are.
+ladder.onclick = () => {
+  const p = now.price;
+  for (const o of ladderOrders({ side: 'buy', from: p * 0.997, to: p * 0.989, count: 5, total: 1, distribution: 'linear', priceStep: 0.5, quantityStep: 0.01 })) place(o);
+  say('Ladder of 5 buy limits placed.');
+};
+
+// Two earlier trades and an open order to start with.
+fills.push({ time: bars.time[START - 30], side: 'buy', price: bars.close[START - 30], quantity: 0.2 },
+  { time: bars.time[START - 12], side: 'sell', price: bars.close[START - 12], quantity: 0.2 });
+show();
+place({ side: 'sell', type: 'limit', price: Math.round(now.price * 1.004), quantity: 0.1 });
+quick.setQuote(quote());
+
+function restart() { fills.length = 0; show(); }
+const timer = setInterval(() => {
+  now = step();
+  quick.setQuote(quote());
+  for (const [id, o] of orders) {
+    // Buy limits and sell stops fill at or below their price, the others at or above.
+    const down = (o.type === 'limit') === (o.side === 'buy');
+    if (down ? now.price > o.price : now.price < o.price) continue;
+    const price = o.type === 'limit' ? o.price : now.price;
+    orders.delete(id);
+    lines.remove(id);
+    fill(o.side, price, o.quantity);
+    say(\`\${label(o)} filled at \${price}.\`);
+  }
+}, 600);
+
+// The page calls this before it destroys the chart.
+const stop = () => { clearInterval(timer); button.destroy(); quick.destroy(); lines.destroy(); bar.remove(); };`,
+      about: 'Orders from the price axis, as a paper simulation on replayed bars. The "+" beside the price axis or a right click offers the limit and stop orders that make sense at that price, the buy and sell buttons trade at market at the bid and ask, and Ladder splits one quantity into five buy limits. Each order is a line until the replayed price reaches it, then a fill marker; the engine sends nothing anywhere.',
+      api: ['createOrderButton', 'createQuickTrade', 'ladderOrders', 'createTradingLines', 'tradeMarkers'],
+    },
+    {
+      id: 'trailing-stop',
+      title: 'Trailing stop and liquidation',
+      group: 'Trade review',
+      code: `${create()}
+${bars({ interval: '1h', count: 400 })}
+${REPLAY}
+const FROM = START - (canvas.clientWidth < 480 ? 30 : 80);
+chart.setVisibleLogicalRange(FROM, n + 3);
+// Paper trading: a simulated long of 0.5 BTC at 10x that opens and closes in
+// this page; nothing is sent anywhere. A real page modifies its stop order on
+// the exchange each time the trailing stop moves.
+const QTY = 0.5;
+${UI}
+const note = ui('div', 'position:absolute;left:12px;top:10px;right:84px;font:500 12px system-ui;color:#c9d1e0;z-index:2;pointer-events:none');
+const lines = createTradingLines(chart, candles);
+const fills = [];
+let trail = null, entry = 0, liq = null, wait = 0;
+const show = () => candles.setMarkers(tradeMarkers(fills, { times: bars.time }));
+
+function open(time, price) {
+  entry = price;
+  // 4% below the entry, then 3% below the best price once it is 1.5% up.
+  trail = trailingStop({ side: 'buy', percent: 3, activation: price * 1.015, stop: Math.floor(price * 0.96), priceStep: 1 });
+  liq = liquidationPrice({ side: 'buy', entry: price, quantity: QTY, margin: (price * QTY) / 10, maintenanceRate: 0.005 });
+  fills.push({ time, price, quantity: QTY, side: 'buy' });
+  lines.set({ id: 'entry', kind: 'position', price, quantity: QTY });
+  lines.set({ id: 'sl', kind: 'stopLoss', price: trail.stop, title: 'Stop' });
+  lines.set({ id: 'liq', kind: 'liquidation', price: liq, title: '10x liquidation' });
+  note.textContent = \`Paper long \${QTY} BTC at \${price.toFixed(1)}, 10x. The stop trails 3% after a 1.5% gain.\`;
+  show();
+}
+function exit(time, price) {
+  fills.push({ time, price, quantity: QTY, side: 'sell' });
+  const pnl = (price - entry) * QTY, margin = (entry * QTY) / 10;
+  note.textContent = \`Stopped out at \${price.toFixed(1)}: P&L \${pnl < 0 ? '−' : '+'}$\${Math.abs(pnl).toFixed(0)} (\${(pnl / margin * 100).toFixed(1)}% of the margin). Reopening…\`;
+  for (const id of lines.ids()) lines.remove(id);
+  trail = liq = null;
+  wait = 8; // ticks until the next entry
+  show();
+}
+function onPrice({ time, price }) {
+  if (!trail) {
+    if (--wait <= 0) open(time, price);
+    return;
+  }
+  if (price <= trail.stop) return exit(time, price);
+  const moved = trail.update(price);
+  if (moved !== null) lines.set({ id: 'sl', kind: 'stopLoss', price: moved, title: \`Trailing stop \${moved}\` });
+}
+// The scale keeps the liquidation price (about 9.5% below the entry) in view.
+function fit() {
+  const low = Math.min(liq ?? Infinity, ...bars.low.slice(FROM, next + 1)), high = Math.max(...bars.high.slice(FROM, next + 1));
+  chart.applyPriceScaleOptions({ range: { low: low * 0.995, high: high * 1.005 } });
+}
+
+// The first position opened 60 bars ago: the same logic over those closes.
+for (let i = START - 60; i < START; i++) onPrice({ time: bars.time[i], price: bars.close[i] });
+fit();
+function restart() { fills.length = 0; for (const id of lines.ids()) lines.remove(id); trail = liq = null; wait = 0; show(); }
+const timer = setInterval(() => { onPrice(step()); fit(); }, 600);
+
+// The page calls this before it destroys the chart.
+const stop = () => { clearInterval(timer); lines.destroy(); note.remove(); };`,
+      about: 'A long position at 10x on replayed bars, as a paper simulation. Its stop starts 4% below the entry and trails 3% below the best price once the trade is 1.5% up; the liquidation price of the isolated margin is a solid orange line. When the price reaches the stop, the position closes with fill markers and its P&L, then opens again. The engine sends nothing anywhere.',
+      api: ['trailingStop', 'liquidationPrice', 'createTradingLines', 'tradeMarkers'],
+    },
+    {
+      id: 'line-trigger',
+      title: 'Line triggers and alerts',
+      group: 'Trade review',
+      code: `${create()}
+${bars({ interval: '15m', count: 400 })}
+${REPLAY}
+chart.setVisibleLogicalRange(START - (canvas.clientWidth < 480 ? 30 : 60), n + 3);
+// Paper simulation: the breakout "buys" in this page and the alert is a note
+// in the page; nothing is sent anywhere.
+const at = (i) => bars.time[i], from = START - 40;
+// Drawn where the replayed bars will cross them: a falling resistance line
+// above the last bars, and a level in the middle of the closes.
+const closes = bars.close.slice(from);
+const resistance = chart.drawings.add({ kind: 'trend_line', style: { line: '#ffb547', lineWidth: 2 }, anchors: [
+  { time: at(START - 1), price: Math.max(...bars.high.slice(START - 8, START)) * 1.002 },
+  { time: at(n - 1), price: Math.min(...bars.close.slice(START)) }] });
+const level = chart.drawings.add({ kind: 'horizontal_line', style: { line: '#9b8cff', lineDash: 'dashed' }, anchors: [
+  { time: at(START - 1), price: Math.round((Math.min(...closes) + Math.max(...closes)) / 2) }] });
+
+${UI}
+const box = ui('div', 'position:absolute;left:12px;top:10px;right:84px;display:flex;flex-direction:column;align-items:flex-start;gap:6px;z-index:2;pointer-events:none');
+function toast(text, color) {
+  const t = ui('div', \`font:500 12px system-ui;color:#e8ecf4;background:rgba(30,34,45,.95);border-left:3px solid \${color};border-radius:5px;padding:6px 10px\`, box);
+  t.textContent = text;
+  t.dataset.at = Date.now();
+  while (box.children.length > 3) box.firstChild.remove();
+}
+const fills = [], alerts = [];
+const show = () => candles.setMarkers([...tradeMarkers(fills, { times: bars.time }), ...alerts].sort((a, b) => a.time - b.time));
+
+let breakout, crossing;
+function arm() {
+  breakout?.destroy();
+  crossing?.destroy();
+  // An order, once: the price crosses up through the resistance.
+  breakout = createLineTrigger(chart, resistance, { mode: 'crossUp', onTrigger({ time, price }) {
+    fills.push({ time, price, quantity: 0.1, side: 'buy' });
+    show();
+    toast(\`Breakout: paper buy 0.1 at \${price.toFixed(1)}\`, '#26a69a');
+  } });
+  // An alert, every time a bar closes on the other side of the level.
+  crossing = createLineTrigger(chart, level, { mode: 'close', once: false, onTrigger({ time, price, line }) {
+    alerts.push({ time, position: 'atPrice', price, shape: 'circle', size: 8, color: '#9b8cff' });
+    show();
+    toast(\`Alert: closed \${price > line ? 'above' : 'below'} \${line.toFixed(0)}\`, '#9b8cff');
+  } });
+}
+arm();
+const feed = ({ time, price, closed }) => { breakout.update(time, price); crossing.update(time, price, closed); };
+for (let i = from; i < START; i++) feed({ time: at(i), price: bars.close[i], closed: true });
+
+function restart() { fills.length = alerts.length = 0; show(); arm(); }
+const timer = setInterval(() => {
+  feed(step());
+  for (const t of [...box.children]) if (Date.now() - t.dataset.at > 5000) t.remove();
+}, 600);
+
+// The page calls this before it destroys the chart.
+const stop = () => { clearInterval(timer); breakout.destroy(); crossing.destroy(); box.remove(); };`,
+      about: 'Drawn lines that act, as a paper simulation on replayed bars. Crossing up through the orange trend line fires a buy once, and every bar that closes across the dashed level raises an alert; both appear as a note and a marker at the price. Drag either line: a moved line takes the price\'s side again, so dragging it over the price does not fire it. The engine sends nothing anywhere.',
+      api: ['createLineTrigger', "drawings.add('trend_line')", 'tradeMarkers', "position: 'atPrice'"],
     },
     {
       id: 'parentprogress',

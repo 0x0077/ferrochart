@@ -1,4 +1,4 @@
-<!-- source: ff7282c81f -->
+<!-- source: 2ba1529a0a -->
 # 画线工具
 
 画线是由用户或代码放置在图表上的对象：趋势线、矩形、斐波那契工具、多空仓位、形态、文本等等。每个画线对象的锚点都位于数据空间（时间和价格）中，因此在图表平移、缩放或改变尺寸时，它始终附着在 K 线上。创建、选中、拖动、删除和撤销/重做都由 FerroChart 自行处理；你的页面只需启用工具，并在需要时响应画线事件。
@@ -394,7 +394,7 @@ refresh();
 
 ## 图表交易
 
-多头和空头仓位可以显示数量，可选模块 `@ferrochart/core/trading` 则提供下单条和委托线。这些工具只报告**意图**，即用户想做什么。它们不发出任何网络请求，也不保存账户或凭证。发送委托、签名和风险检查都由你的应用负责。
+多头和空头仓位可以显示数量，可选模块 `@ferrochart/core/trading` 则提供下单条、委托线、下单按钮、买卖按钮、阶梯委托、移动止损、强平价和成交标记。这些工具只报告**意图**，即用户想做什么。它们不发出任何网络请求，也不保存账户或凭证。发送委托、签名和风险检查都由你的应用负责。
 
 ### 仓位数量
 
@@ -444,18 +444,166 @@ riskQuantity({ entry: 100, stop: 98, risk: 500, step: 0.1 }); // 250
 | 字段 | 含义 |
 |---|---|
 | `id` | 自定义 id，字符串或数字 |
-| `kind` | `'order'`、`'position'`、`'takeProfit'` 或 `'stopLoss'` |
+| `kind` | `'order'`、`'position'`、`'takeProfit'`、`'stopLoss'` 或 `'liquidation'`（橙色实线） |
 | `price` | 价格，必须是有限值 |
 | `quantity` | 显示在默认标题中 |
 | `title` | 右端的文字；默认为类型和数量 |
 | `color` | 默认为该类型的颜色 |
-| `draggable` | 默认 `true`，持仓为 `false` |
+| `draggable` | 默认 `true`，持仓和强平价为 `false` |
 
 用户拖动一条线并松开后，会调用 `onModify({ id, kind, from, price })`。在返回的 Promise 完成之前，这条线不能再次拖动。Promise 被拒绝或返回 `false` 时，线回到 `from`；`onError(error, id)` 会收到拒绝的原因。期间由你 `set` 或移除的线保持你设置的状态。没有 `onModify` 时，线不能拖动。`priceStep` 对拖动的价格取整。
 
+### “+” 下单按钮
+
+`createOrderButton(chart, series, options)` 在主窗格的价格轴旁、十字光标所在的高度显示一个“+”。点击它，或右键点击绘图区的空白处，会打开一个菜单，列出在该价格下合理的两种委托：低于最新价时为买入限价和卖出止损，高于最新价时为卖出限价和买入止损，等于最新价时为买入限价和卖出限价。在画线、价格线或坐标轴上右键点击时，交给页面处理。在触摸屏上，长按会显示十字光标和“+”，手指抬起后它们仍然保留。
+
+| 选项 | 含义 |
+|---|---|
+| `canvas` | 图表的 canvas；其父元素应设置定位。必填 |
+| `lastPrice()` | 最新成交价；不为正时不提供任何委托。必填 |
+| `onOrder(intent)` | 接收 `{ side, type: 'limit' \| 'stop', price, quantity }`。菜单会等待返回的 Promise；被拒绝时显示其错误信息。必填 |
+| `quantity` | 一个数，或返回数的函数（例如读取你自己的输入框）；不为正时菜单项不可用。必填 |
+| `priceStep` | 价格取整为它的倍数，并按它的小数位数显示 |
+| `formatPrice(price)` | 菜单中价格的文字 |
+| `text` | 翻译：`buyLimit`、`sellLimit`、`buyStop`、`sellStop`、`add`（“+”的无障碍名称）、`failed` |
+
+菜单具有 `role="menu"`：方向键移动，Enter 选择，Escape、点击菜单外部或平移图表会关闭菜单。`open(price)` 从你自己的控件打开菜单，`close()` 关闭菜单。
+
+### 买卖按钮
+
+`createQuickTrade(chart, options)` 在绘图区左上方放置一个卖出按钮（按买价）和一个买入按钮（按卖价），两者之间是点差和数量输入框。每次点击会把市价委托 `{ side, type: 'market', quantity }` 发给 `onOrder`。价格由你的行情通过 `setQuote({ bid, ask })` 提供；没有报价（`setQuote(null)`）或没有数量时，按钮不可用。默认情况下，第一次点击使按钮进入待确认状态（显示 Confirm），3 秒内再次点击才会发送；Escape 取消。传入 `confirm: false` 则第一次点击即发送。
+
+| 选项 | 含义 |
+|---|---|
+| `canvas` | 图表的 canvas；其父元素应设置定位。必填 |
+| `onOrder(intent)` | 发送委托；按钮会等待返回的 Promise，被拒绝时显示其错误信息。必填 |
+| `quantity` | 初始数量；用户可以修改，`quantity` 用于读取或设置它 |
+| `quantityStep` | 输入的数量向下取整为它的倍数 |
+| `confirm` | 默认 `true` |
+| `priceStep` | 价格按它的小数位数显示；默认显示 6 位有效数字 |
+| `formatPrice(price)` | 买价、卖价和点差的文字；优先于 `priceStep` |
+| `text` | 翻译：`buy`、`sell`、`confirm`、`quantity`、`spread`、`failed` |
+
+```ts
+import { createOrderButton, createQuickTrade } from '@ferrochart/core/trading';
+
+let last = 0;
+const quick = createQuickTrade(chart, { canvas, quantity: 1, quantityStep: 0.001, onOrder: (i) => send('/orders', i) });
+const button = createOrderButton(chart, candles, {
+  canvas, priceStep: 0.5, lastPrice: () => last, quantity: () => quick.quantity, onOrder: (i) => send('/orders', i),
+});
+feed.onquote = ({ bid, ask, price }) => {
+  last = price;
+  quick.setQuote({ bid, ask });
+};
+```
+
+### 画线触发
+
+可选模块 `@ferrochart/core/trading-trigger` 在价格到达或穿过一条画线时触发：是委托还是提醒，取决于你的 `onTrigger` 做什么。`createLineTrigger(chart, drawingId, options)` 监视 `trend_line`（两个锚点之间）、`ray`（从第一个锚点出发，经过第二个锚点）、`extended_line`、`horizontal_line` 或 `horizontal_ray`（从其锚点开始）。其他类型会抛出 `TypeError`。
+
+每来一个价格就调用 `update(time, price)`，其中 `time` 通常是该价格所在 K 线的开盘时间；它返回是否触发。画线在某个时间的价格与图表一致：在 K 线之间以及数据之外按画出的样子保持直线，在对数坐标轴上则是对数价格中的直线。`lineAt(time)` 返回该价格，在线段或射线之外返回 `null`。
+
+| 选项 | 含义 |
+|---|---|
+| `mode` | `'touch'`（默认）：价格到达或穿过画线。`'crossUp'`：从下方到达画线或其上方。`'crossDown'`：从上方到达画线或其下方。`'close'`：只计入 `closed` 为 true 的更新（`update(time, price, true)`），且收盘价位于与上一次相反的一侧 |
+| `once` | 默认 `true`：触发后停止（`active` 变为 `false`） |
+| `onTrigger(event)` | 接收 `{ drawing, mode, time, price, line }`。同步调用；它抛出的错误交给 `update` 的调用者。必填 |
+
+第一次更新只记录基准；价格位于线段之外后的第一次更新，以及用户移动画线后的第一次更新也是如此：把画线拖过价格不会触发。画线被删除后，触发器不再生效。`destroy()` 移除其监听器。
+
+```ts
+import { createLineTrigger } from '@ferrochart/core/trading-trigger';
+
+const breakout = createLineTrigger(chart, lineId, {
+  mode: 'crossUp',
+  onTrigger: ({ price }) => send('/orders', { side: 'buy', type: 'market', quantity: 1, price }),
+});
+const alert = createLineTrigger(chart, supportId, {
+  mode: 'close',
+  once: false,
+  onTrigger: ({ line }) => new Notification(`Closed through ${line.toFixed(2)}`),
+});
+feed.ontick = ({ barTime, price }) => breakout.update(barTime, price);
+feed.onclose = (bar) => alert.update(bar.time, bar.close, true);
+```
+
+同一模块中的 `logicalIndexOf(chart, time)` 按相同规则给出任意时间的逻辑索引。
+
+### 阶梯委托
+
+`ladderOrders(options)` 把一个数量拆成 `count`（1–1000）笔限价委托，价格从最接近市价的 `from` 到 `to` 等距分布。它返回意图 `{ side, type: 'limit', price, quantity }`，不发送任何内容；发送前可以用委托线预览。
+
+| 选项 | 含义 |
+|---|---|
+| `side` | `'buy'` 或 `'sell'` |
+| `from`、`to` | 第一笔（最近）和最后一笔（最远）委托的价格 |
+| `count` | 委托笔数，1–1000 |
+| `total` | 各笔委托分摊的数量；总和不会超过它 |
+| `distribution` | `'flat'`（默认，均分）、`'linear'`（1, 2, …, n）或 `'geometric'`（`ratio` 的 k 次方） |
+| `ratio` | 用于 `'geometric'`；默认 1.5 |
+| `priceStep` | 价格取整为它的倍数 |
+| `quantityStep` | 数量向下取整为它的倍数；余数归入最远的委托 |
+
+取整后价格相同的委托会合并，没有数量的委托会被丢弃，因此笔数可能少于 `count`。如需网格，在市价下方和上方各调用一次。成交后重新挂出网格委托由你的应用负责。
+
+```ts
+import { ladderOrders } from '@ferrochart/core/trading';
+
+ladderOrders({ side: 'buy', from: 99, to: 95, count: 5, total: 1, distribution: 'linear', quantityStep: 0.01 });
+// 99 × 0.06, 98 × 0.13, 97 × 0.2, 96 × 0.26, 95 × 0.35
+```
+
+### 移动止损
+
+`trailingStop(options)` 让止损与市价保持 `distance`（价差）或 `percent`（1 = 1%）的距离。止损移动时 `update(price)` 返回新的止损价，否则返回 `null`；`stop` 和 `active` 用于读取状态。止损只向有利于仓位的方向移动：多头（`side: 'buy'`）在价格下方，空头在价格上方。设置 `activation` 时，价格到达该水平后才开始跟踪；`stop` 是初始止损；`priceStep` 将止损向远离市价的方向取整。不是正有限值的价格会被忽略。
+
+```ts
+import { trailingStop } from '@ferrochart/core/trading';
+
+// `send` and `lines` as in the example at the end of this chapter.
+const trail = trailingStop({ side: 'buy', distance: 2, activation: 105, stop: 95, priceStep: 0.5 });
+socket.onmessage = async ({ data }) => {
+  const stop = trail.update(JSON.parse(data).price);
+  if (stop !== null) {
+    await send('/orders/modify', { id: 'sl', price: stop });
+    lines.set({ id: 'sl', kind: 'stopLoss', price: stop });
+  }
+};
+```
+
+### 强平价
+
+`liquidationPrice({ side, entry, quantity, margin, maintenanceRate })` 估算逐仓保证金的线性合约在什么价格被强平，只考虑一个维持保证金率，不计手续费：多头为 `(entry − margin / quantity) / (1 − maintenanceRate)`，空头为 `(entry + margin / quantity) / (1 + maintenanceRate)`。结果不为正时返回 `null`。各交易所的规则不同（手续费、保证金档位、全仓保证金），因此应优先使用交易所报告的价格，本函数用于预览。
+
+```ts
+import { liquidationPrice } from '@ferrochart/core/trading';
+
+// 10× long: 1 BTC at 60,000 with 6,000 margin, 0.5% maintenance.
+const liq = liquidationPrice({ side: 'buy', entry: 60_000, quantity: 1, margin: 6_000, maintenanceRate: 0.005 });
+if (liq !== null) lines.set({ id: 'liq', kind: 'liquidation', price: liq }); // ≈ 54,271
+```
+
+### 成交标记
+
+`tradeMarkers(fills, options?)` 把成交 `{ id?, time, price, quantity, side }` 转换为位于成交价的[标记](markers.md)：买入为向上箭头，卖出为向下箭头。同一根 K 线上同一方向的成交会合并为按数量加权的平均价，每个标记在 `fills` 中保留其成交，`click` 和 `markerHover` 会将其传回。标记中第一笔成交的整数 `id` 会成为该标记的 `id`。`setMarkers` 会替换一个系列的全部标记，因此请与你自己的标记合并。
+
+| 选项 | 含义 |
+|---|---|
+| `times` | K 线的开盘时间，升序（例如你的 `time` 列）。成交会移到其发生时所在的 K 线，早于第一根 K 线的成交被丢弃。不设置时只合并时间相同的成交 |
+| `buyColor`、`sellColor` | 默认 `'#26a69a'` 和 `'#ef5350'` |
+| `size` | 直径，单位为 CSS 像素，4–64 |
+| `text` | `(m) => string`，`m` 包含 `side`、`price`、`quantity` 和 `fills`；默认 `'B 2'` 或 `'S 2'`；`false` 表示不显示 |
+
+```ts
+import { tradeMarkers } from '@ferrochart/core/trading';
+
+candles.setMarkers([...myMarkers, ...tradeMarkers(fills, { times: bars.time })]);
+```
+
 ### 示例：从仓位到委托
 
-请在 `chart.destroy()` 之前，对下单条和委托线调用 `destroy()`。
+请在 `chart.destroy()` 之前，对下单条、委托线、触发器和其他工具调用 `destroy()`。
 
 ```ts
 import { FerroChart } from '@ferrochart/core';

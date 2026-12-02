@@ -1,4 +1,4 @@
-<!-- source: ff7282c81f -->
+<!-- source: 2ba1529a0a -->
 # 描画ツール
 
 描画オブジェクトとは、ユーザーまたはコードによってチャート上に配置されるオブジェクトです。トレンドライン、矩形、フィボナッチ系ツール、ポジション、パターン、テキストなどがあります。各描画オブジェクトはデータ空間（時刻と価格）にアンカーを持つため、チャートをパン、ズーム、リサイズしても足に固定されたままです。作成、選択、ドラッグ、削除、アンドゥ/リドゥはFerroChartが処理します。ページ側はツールを有効にし、必要に応じて描画イベントに反応するだけです。
@@ -385,7 +385,7 @@ refresh();
 
 ## チャートトレード
 
-買いポジションと売りポジションには数量を表示でき、オプションのモジュール`@ferrochart/core/trading`は注文チケットと注文ラインを提供します。これらのツールが通知するのは**意図**、つまりユーザーが何をしたいかだけです。ネットワークリクエストは一切送らず、口座や認証情報も保持しません。注文の送信、署名、リスクチェックはアプリケーションの役割です。
+買いポジションと売りポジションには数量を表示でき、オプションのモジュール`@ferrochart/core/trading`は注文チケット、注文ライン、注文ボタン、売買ボタン、ラダー注文、トレーリングストップ、清算価格、約定マーカーを提供します。これらのツールが通知するのは**意図**、つまりユーザーが何をしたいかだけです。ネットワークリクエストは一切送らず、口座や認証情報も保持しません。注文の送信、署名、リスクチェックはアプリケーションの役割です。
 
 ### ポジションの数量
 
@@ -435,18 +435,166 @@ riskQuantity({ entry: 100, stop: 98, risk: 500, step: 0.1 }); // 250
 | フィールド | 意味 |
 |---|---|
 | `id` | 独自のid。文字列または数値 |
-| `kind` | `'order'`、`'position'`、`'takeProfit'`、`'stopLoss'`のいずれか |
+| `kind` | `'order'`、`'position'`、`'takeProfit'`、`'stopLoss'`、`'liquidation'`（オレンジの実線）のいずれか |
 | `price` | 価格。有限でなければなりません |
 | `quantity` | デフォルトのタイトルに表示 |
 | `title` | 右端のテキスト。デフォルトは種類と数量 |
 | `color` | デフォルトは種類ごとの色 |
-| `draggable` | デフォルトは`true`、保有ポジションでは`false` |
+| `draggable` | デフォルトは`true`、保有ポジションと清算価格では`false` |
 
 ユーザーがラインをドラッグして離すと、`onModify({ id, kind, from, price })`が呼ばれます。返されたPromiseが確定するまで、そのラインは再びドラッグできません。拒否されるか`false`が返ると、ラインは`from`に戻ります。拒否の理由は`onError(error, id)`に渡されます。その間に`set`または削除したラインは、その状態のまま保たれます。`onModify`がなければラインはドラッグできません。`priceStep`はドラッグした価格を丸めます。
 
+### 「+」注文ボタン
+
+`createOrderButton(chart, series, options)`は、メインペインの価格軸の横、クロスヘアの高さに「+」を表示します。これをタップするか、プロット領域の空いている場所を右クリックすると、その価格で意味のある2種類の注文を並べたメニューが開きます。直近価格より下では買い指値と売り逆指値、上では売り指値と買い逆指値、同じ価格では買い指値と売り指値です。描画オブジェクト、価格ライン、軸の上での右クリックはページに任せます。タッチスクリーンでは長押しでクロスヘアと「+」が表示され、指を離してもそのまま残ります。
+
+| オプション | 意味 |
+|---|---|
+| `canvas` | チャートのcanvas。親要素には位置指定をしてください。必須 |
+| `lastPrice()` | 直近の約定価格。正でない間は何も提示しません。必須 |
+| `onOrder(intent)` | `{ side, type: 'limit' \| 'stop', price, quantity }`を受け取ります。メニューは返されたPromiseを待ち、拒否された場合はそのメッセージを表示します。必須 |
+| `quantity` | 数値、または数値を返す関数（例：独自の入力欄から読む）。正でない間は項目が無効になります。必須 |
+| `priceStep` | 価格をこの値の倍数に丸め、この値の小数桁数で表示します |
+| `formatPrice(price)` | メニュー内の価格のテキスト |
+| `text` | 翻訳：`buyLimit`、`sellLimit`、`buyStop`、`sellStop`、`add`（「+」のアクセシブルネーム）、`failed` |
+
+メニューは`role="menu"`を持ちます。矢印キーで移動し、Enterで選択し、Escape、メニューの外側のクリック、チャートのパンで閉じます。`open(price)`は独自のコントロールからメニューを開き、`close()`は閉じます。
+
+### 売買ボタン
+
+`createQuickTrade(chart, options)`は、プロット領域の左上に売りボタン（ビッド）と買いボタン（アスク）を置き、その間にスプレッドと数量の入力欄を表示します。クリックするたびに成行注文`{ side, type: 'market', quantity }`を`onOrder`に送ります。価格はフィードから`setQuote({ bid, ask })`で渡します。気配がない（`setQuote(null)`）か数量がない間、ボタンは無効です。デフォルトでは、最初のクリックでボタンが確認待ちになり（Confirmと表示）、3秒以内に2回目をクリックすると送信します。Escapeで取り消します。`confirm: false`を渡すと最初のクリックで送信します。
+
+| オプション | 意味 |
+|---|---|
+| `canvas` | チャートのcanvas。親要素には位置指定をしてください。必須 |
+| `onOrder(intent)` | 注文を送ります。ボタンは返されたPromiseを待ち、拒否された場合はそのメッセージを表示します。必須 |
+| `quantity` | 初期数量。ユーザーが変更でき、`quantity`で読み取りや設定ができます |
+| `quantityStep` | 入力された数量をこの値の倍数に切り捨てます |
+| `confirm` | デフォルトは`true` |
+| `priceStep` | 価格をこの値の小数桁数で表示します。デフォルトは有効数字6桁 |
+| `formatPrice(price)` | ビッド、アスク、スプレッドのテキスト。`priceStep`より優先されます |
+| `text` | 翻訳：`buy`、`sell`、`confirm`、`quantity`、`spread`、`failed` |
+
+```ts
+import { createOrderButton, createQuickTrade } from '@ferrochart/core/trading';
+
+let last = 0;
+const quick = createQuickTrade(chart, { canvas, quantity: 1, quantityStep: 0.001, onOrder: (i) => send('/orders', i) });
+const button = createOrderButton(chart, candles, {
+  canvas, priceStep: 0.5, lastPrice: () => last, quantity: () => quick.quantity, onOrder: (i) => send('/orders', i),
+});
+feed.onquote = ({ bid, ask, price }) => {
+  last = price;
+  quick.setQuote({ bid, ask });
+};
+```
+
+### ライントリガー
+
+オプションのモジュール`@ferrochart/core/trading-trigger`は、価格が描いたラインに達するか、ラインを越えたときに発火します。注文になるかアラートになるかは`onTrigger`の処理次第です。`createLineTrigger(chart, drawingId, options)`が監視できるのは、`trend_line`（アンカー間）、`ray`（最初のアンカーから2番目のアンカーを通る）、`extended_line`、`horizontal_line`、`horizontal_ray`（アンカーから先）です。その他の種類では`TypeError`を投げます。
+
+価格ごとに`update(time, price)`を呼びます。`time`は通常、その価格が属する足の開始時刻です。戻り値は発火したかどうかです。ある時刻でのラインの価格はチャートに従います。足と足の間やデータの外側では描いたとおりの直線、対数スケールでは対数価格での直線です。`lineAt(time)`はこの価格を返し、線分や半直線の範囲外では`null`を返します。
+
+| オプション | 意味 |
+|---|---|
+| `mode` | `'touch'`（デフォルト）：価格がラインに達するか越える。`'crossUp'`：下からライン上またはその上へ。`'crossDown'`：上からライン上またはその下へ。`'close'`：`closed`がtrueの更新（`update(time, price, true)`）だけを数え、終値が前回と反対側にあるとき |
+| `once` | デフォルトは`true`。発火後にトリガーは停止します（`active`が`false`になります） |
+| `onTrigger(event)` | `{ drawing, mode, time, price, line }`を受け取ります。同期的に呼ばれ、投げた例外は`update`の呼び出し元に渡ります。必須 |
+
+最初の更新は基準を取るだけです。価格が線分の範囲外にあった後の最初の更新と、ユーザーがラインを動かした後の最初の更新も同様です。そのため、ラインをドラッグして価格の上を通過させても発火しません。描画オブジェクトが削除されるとトリガーは無効になります。`destroy()`はリスナーを削除します。
+
+```ts
+import { createLineTrigger } from '@ferrochart/core/trading-trigger';
+
+const breakout = createLineTrigger(chart, lineId, {
+  mode: 'crossUp',
+  onTrigger: ({ price }) => send('/orders', { side: 'buy', type: 'market', quantity: 1, price }),
+});
+const alert = createLineTrigger(chart, supportId, {
+  mode: 'close',
+  once: false,
+  onTrigger: ({ line }) => new Notification(`Closed through ${line.toFixed(2)}`),
+});
+feed.ontick = ({ barTime, price }) => breakout.update(barTime, price);
+feed.onclose = (bar) => alert.update(bar.time, bar.close, true);
+```
+
+同じモジュールの`logicalIndexOf(chart, time)`は、同じ規則で任意の時刻の論理インデックスを返します。
+
+### ラダー注文
+
+`ladderOrders(options)`は、数量を`count`（1–1000）本の指値注文に分け、市場価格に最も近い`from`から`to`まで等間隔に並べます。返すのは意図`{ side, type: 'limit', price, quantity }`で、何も送信しません。送信する前に注文ラインでプレビューしてください。
+
+| オプション | 意味 |
+|---|---|
+| `side` | `'buy'`または`'sell'` |
+| `from`、`to` | 最初（最も近い）と最後（最も遠い）の注文の価格 |
+| `count` | 注文の数。1–1000 |
+| `total` | 注文で分け合う数量。合計がこれを超えることはありません |
+| `distribution` | `'flat'`（デフォルト、均等）、`'linear'`（1, 2, …, n）、`'geometric'`（`ratio`のk乗）のいずれか |
+| `ratio` | `'geometric'`で使用。デフォルトは1.5 |
+| `priceStep` | 価格をこの値の倍数に丸めます |
+| `quantityStep` | 数量をこの値の倍数に切り捨てます。端数は最も遠い注文に加えます |
+
+丸めた結果、同じ価格になった注文はまとめられ、数量のない注文は除かれるため、注文の数が`count`より少なくなることがあります。グリッドにするには、市場価格の下と上で1回ずつ呼びます。約定したグリッド注文の再発注はアプリケーションの役割です。
+
+```ts
+import { ladderOrders } from '@ferrochart/core/trading';
+
+ladderOrders({ side: 'buy', from: 99, to: 95, count: 5, total: 1, distribution: 'linear', quantityStep: 0.01 });
+// 99 × 0.06, 98 × 0.13, 97 × 0.2, 96 × 0.26, 95 × 0.35
+```
+
+### トレーリングストップ
+
+`trailingStop(options)`は、ストップを市場価格から`distance`（価格差）または`percent`（1 = 1%）だけ離して保ちます。`update(price)`はストップが動いたときに新しいストップを返し、それ以外は`null`を返します。`stop`と`active`で状態を読み取ります。ストップはポジションに有利な方向にだけ動き、買い（`side: 'buy'`）では価格の下、売りでは価格の上にあります。`activation`を指定すると、価格がその水準に達してから追従を始めます。`stop`は初期のストップで、`priceStep`はストップを市場価格から離れる方向に丸めます。正の有限値でない価格は無視されます。
+
+```ts
+import { trailingStop } from '@ferrochart/core/trading';
+
+// `send` and `lines` as in the example at the end of this chapter.
+const trail = trailingStop({ side: 'buy', distance: 2, activation: 105, stop: 95, priceStep: 0.5 });
+socket.onmessage = async ({ data }) => {
+  const stop = trail.update(JSON.parse(data).price);
+  if (stop !== null) {
+    await send('/orders/modify', { id: 'sl', price: stop });
+    lines.set({ id: 'sl', kind: 'stopLoss', price: stop });
+  }
+};
+```
+
+### 清算価格
+
+`liquidationPrice({ side, entry, quantity, margin, maintenanceRate })`は、分離マージンの線形契約が清算される価格を、維持証拠金率を1つとし手数料なしで見積もります。買いでは`(entry − margin / quantity) / (1 − maintenanceRate)`、売りでは`(entry + margin / quantity) / (1 + maintenanceRate)`です。結果が正でなければ`null`を返します。取引所によって異なる（手数料、証拠金の段階、クロスマージン）ため、取引所が報告する価格を優先し、この関数はプレビューに使ってください。
+
+```ts
+import { liquidationPrice } from '@ferrochart/core/trading';
+
+// 10× long: 1 BTC at 60,000 with 6,000 margin, 0.5% maintenance.
+const liq = liquidationPrice({ side: 'buy', entry: 60_000, quantity: 1, margin: 6_000, maintenanceRate: 0.005 });
+if (liq !== null) lines.set({ id: 'liq', kind: 'liquidation', price: liq }); // ≈ 54,271
+```
+
+### 約定マーカー
+
+`tradeMarkers(fills, options?)`は、約定`{ id?, time, price, quantity, side }`をその価格の[マーカー](markers.md)に変換します。買いは上向き、売りは下向きの矢印です。同じ足で同じ売買方向の約定は、数量で加重した平均価格にまとめられます。各マーカーは約定を`fills`に保持し、`click`と`markerHover`がそれを返します。マーカーの最初の約定の`id`が整数なら、それがマーカーの`id`になります。`setMarkers`はシリーズのマーカーをすべて置き換えるので、独自のマーカーとまとめて渡してください。
+
+| オプション | 意味 |
+|---|---|
+| `times` | 足の始まりの時刻。昇順（例：`time`列）。約定はそれが起きた足に移され、最初の足より前の約定は除かれます。指定しなければ、同じ時刻の約定だけがまとめられます |
+| `buyColor`、`sellColor` | デフォルトは`'#26a69a'`と`'#ef5350'` |
+| `size` | 直径（CSSピクセル）。4–64 |
+| `text` | `side`、`price`、`quantity`、`fills`を持つ`m`を受け取る`(m) => string`。デフォルトは`'B 2'`または`'S 2'`。`false`で表示なし |
+
+```ts
+import { tradeMarkers } from '@ferrochart/core/trading';
+
+candles.setMarkers([...myMarkers, ...tradeMarkers(fills, { times: bars.time })]);
+```
+
 ### 例：ポジションから注文まで
 
-`chart.destroy()`の前に、チケットとラインの`destroy()`を呼んでください。
+`chart.destroy()`の前に、チケット、ライン、トリガー、その他のツールの`destroy()`を呼んでください。
 
 ```ts
 import { FerroChart } from '@ferrochart/core';

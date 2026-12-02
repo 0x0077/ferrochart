@@ -20,7 +20,9 @@ try {
 }
 await mkdir(OUT, { recursive: true });
 for (const f of FILES) await copyFile(new URL(f, PKG), new URL(f, OUT));
-// The trading tools (@ferrochart/core/trading) are plain JavaScript.
-const TRADING = existsSync(VENDORED) ? new URL('trading.js', VENDORED) : new URL('../../crates/ferrochart-wasm/js/trading.js', import.meta.url);
-await copyFile(TRADING, new URL('trading.js', OUT));
+// The trading tools (@ferrochart/core/trading, /trading-trigger) are plain JavaScript.
+for (const f of ['trading.js', 'trading-trigger.js']) {
+  const from = existsSync(VENDORED) ? new URL(f, VENDORED) : new URL(`../../crates/ferrochart-wasm/js/${f}`, import.meta.url);
+  await copyFile(from, new URL(f, OUT));
+}
 console.log(`engine copied to ${fileURLToPath(OUT)}`);

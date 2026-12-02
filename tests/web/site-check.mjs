@@ -111,7 +111,7 @@ try {
   step = 'all charts';
   await page.keyboard.press('a');
   await page.locator('#all-charts').waitFor();
-  const pick = categories[1].demos[0].id;
+  const pick = (categories[1] ?? categories[0]).demos[0].id;
   await page.locator(`#all-charts button[data-demo="${pick}"]`).click();
   await wait((id) => window.__site.shown === id && !document.getElementById('all-charts'), pick);
   await page.waitForTimeout(1600);
@@ -136,7 +136,7 @@ try {
   await wait(() => document.getElementById('viewer').hidden);
 
   // The featured use cases have a stack; every use case has a pill.
-  if ((await page.locator('.stack').count()) >= categories.length) problems.push('every use case has a stack on the homepage');
+  if (!only && (await page.locator('.stack').count()) >= categories.length) problems.push('every use case has a stack on the homepage');
   for (const cat of categories) {
     step = `open ${cat.id}`;
     await page.locator(`.cat-pill[data-cat="${cat.id}"]`).click();
@@ -155,6 +155,7 @@ try {
     await wait(() => document.getElementById('viewer').hidden);
   }
   // A phone: the viewer becomes one scrolling column.
+  if (!only) {
   step = 'phone';
   await page.setViewportSize({ width: 390, height: 844 });
   await page.locator('.stack').first().scrollIntoViewIfNeeded();
@@ -166,6 +167,7 @@ try {
   await shot('phone-viewer');
   await page.keyboard.press('Escape');
   await wait(() => document.getElementById('viewer').hidden);
+  }
 
   // Every switch inside a category animates: most should turn to dust.
   const switches = categories.reduce((n, c) => n + c.demos.length - 1, 0);

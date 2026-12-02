@@ -177,12 +177,63 @@ async function webkitTests(port) {
   }
 }
 
+/** Chromium: the order button of @ferrochart/core/trading with a finger
+ * (M6.7): a long press shows the crosshair and its "+", which stays after
+ * lifting; tapping it opens the menu, tapping an item sends the order. */
+async function orderButtonTouch(port) {
+  const l = 'chromium/Pixel 7 order button';
+  const browser = await chromium.launch({ headless: false });
+  try {
+    const context = await browser.newContext({ ...devices['Pixel 7'] });
+    const page = await context.newPage();
+    const errors = [];
+    page.on('pageerror', (e) => errors.push(String(e)));
+    await page.goto(`http://127.0.0.1:${port}/tests/web/pages/trading.html?touch`);
+    await page.waitForFunction(() => window.__ready, null, { timeout: 30_000 });
+    await page.evaluate(() => { window.__ev = []; window.__chartObj.on('crosshairMove', (e) => window.__ev.push(e.point ? [e.point.pane, Math.round(e.point.x), Math.round(e.point.y)] : null)); });
+    const cdp = await context.newCDPSession(page);
+    const touch = (type, points) => cdp.send('Input.dispatchTouchEvent', {
+      type, touchPoints: points.map(([x, y], id) => ({ x, y, id })),
+    });
+    const ui = () => page.evaluate(() => {
+      const ob = window.__orderButton;
+      const r = (e) => { const b = e.getBoundingClientRect(); return getComputedStyle(e).display === 'none' ? null : [b.left + b.width / 2, b.top + b.height / 2]; };
+      return { plus: r(ob.plus), menu: r(ob.menu), items: [...ob.menu.querySelectorAll('[role=menuitem]')].map((b) => [b.firstChild.textContent, r(b)]), orders: window.__orders };
+    });
+    // Below the last price: a buy limit first.
+    const below = await page.evaluate(() => document.getElementById('c').getBoundingClientRect().top + 250);
+    await touch('touchStart', [[150, below]]);
+    await page.waitForTimeout(700);
+    await touch('touchEnd', []);
+    await page.waitForTimeout(300);
+    let s = await ui();
+    check(l, 'long press shows the "+", which stays after lifting', s.plus !== null, [s, await page.evaluate(() => [window.__ev, window.__plotRight])]);
+    if (s.plus) {
+      await page.touchscreen.tap(...s.plus);
+      await page.waitForTimeout(200);
+      s = await ui();
+      check(l, 'tapping "+" opens the menu', s.menu !== null && s.items.length === 2, s);
+      if (s.items[0]?.[1]) {
+        await page.touchscreen.tap(...s.items[0][1]);
+        await page.waitForTimeout(200);
+        s = await ui();
+        check(l, 'tapping an item sends it', s.orders.length === 1 && s.orders[0].type === 'limit' && s.menu === null, s);
+      }
+    }
+    check(l, 'no page errors', errors.length === 0, errors);
+    await context.close();
+  } finally {
+    await browser.close();
+  }
+}
+
 const server = await serve();
 const { port } = server.address();
 const names = process.argv.slice(2).length ? process.argv.slice(2) : ['chromium', 'webkit'];
 for (const name of names) {
   try {
     await ({ chromium: chromiumTests, webkit: webkitTests })[name](port);
+    if (name === 'chromium') await orderButtonTouch(port);
   } catch (e) {
     check(name, 'run', false, e.message);
   }

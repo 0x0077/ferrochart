@@ -3,6 +3,7 @@
 //
 //   scripts/build-npm.sh
 //   cd tests/web && node api.mjs [chrome|chromium|firefox|webkit ...]
+//   PAGE=trading node api.mjs ...   runs tests/web/pages/trading.html (the trading tools)
 import { chromium, firefox, webkit } from 'playwright';
 import { serve } from './serve.mjs';
 
@@ -13,15 +14,17 @@ const BROWSERS = {
   webkit: () => webkit.launch({ headless: false }),
 };
 
+const PAGE = process.env.PAGE ?? 'api';
+
 async function run(name, renderer, port) {
   const browser = await BROWSERS[name]();
   const page = await browser.newPage({ viewport: { width: 1000, height: 1000 } });
   const errors = [];
   page.on('pageerror', (e) => errors.push(String(e)));
   page.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
-  const label = `${name}/${renderer}`;
+  const label = `${PAGE === 'api' ? '' : `${PAGE} `}${name}/${renderer}`;
   try {
-    await page.goto(`http://127.0.0.1:${port}/tests/web/pages/api.html?renderer=${renderer}`);
+    await page.goto(`http://127.0.0.1:${port}/tests/web/pages/${PAGE}.html?renderer=${renderer}`);
     // Serve the page's click requests until it is done.
     for (;;) {
       const h = await page.waitForFunction(() => window.__results ? 'done' : window.__clickReq, null, { timeout: 60_000 });
@@ -29,6 +32,13 @@ async function run(name, renderer, port) {
       if (req === 'done') break;
       if (req.type === 'dblclick') {
         await page.mouse.dblclick(req.x, req.y);
+      } else if (req.type === 'wheel') {
+        await page.mouse.move(req.x, req.y);
+        await page.mouse.wheel(0, req.dy);
+      } else if (req.type === 'right') {
+        await page.mouse.click(req.x, req.y, { button: 'right' });
+      } else if (req.type === 'type') {
+        await page.keyboard.type(req.text);
       } else if (req.type === 'key') {
         await page.keyboard.press(req.key);
       } else if (req.type === 'move') {
@@ -45,7 +55,7 @@ async function run(name, renderer, port) {
       await page.evaluate(() => { window.__clickReq = null; window.__clickDone(); });
     }
     // Crosshair through the compat layer: a real mouse move.
-    const box = await page.evaluate(() => window.__lwcBox);
+    const box = PAGE === 'api' && await page.evaluate(() => window.__lwcBox);
     if (box) {
       await page.mouse.move(box.x, box.y);
       await page.mouse.move(box.x + 5, box.y);
@@ -56,7 +66,7 @@ async function run(name, renderer, port) {
       const m = window.__lwcMoves ?? [];
       const last = m[m.length - 1];
       const ok = last && typeof last.time === 'number' && last.point && last.seriesData.has(window.__lwcSeries);
-      r.push({ name: 'lwc crosshair move', ok: !!ok, detail: last ? JSON.stringify({ time: last.time, logical: last.logical, n: m.length }) : 'no events' });
+      if (window.__lwcChart) r.push({ name: 'lwc crosshair move', ok: !!ok, detail: last ? JSON.stringify({ time: last.time, logical: last.logical, n: m.length }) : 'no events' });
       window.__lwcChart?.remove();
       return r;
     });

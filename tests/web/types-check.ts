@@ -1,7 +1,8 @@
 // Compile-only check of the published TypeScript types (`npx tsc -p .`).
 import init, { FerroChart, FerroPlot, Mark, Axis, Rule, Label, randomWalk, type MarkOptions, type MarkData, type MarkKind, type AxisOptions, type PlotHit, type Bar, type OhlcData, type TransformName, type TransformParams, type BandOptions, type Placement, type ClickEvent, type ClickTarget, type DrawingSyncOp, type ThemeObject, type ChartLook } from '../../crates/ferrochart-wasm/pkg/ferrochart_wasm.js';
 
-import { createTradeTicket, createTradingLines, riskQuantity, type OrderIntent } from '../../crates/ferrochart-wasm/pkg/trading.js';
+import { createLineTrigger, logicalIndexOf, type LineTriggerEvent } from '../../crates/ferrochart-wasm/pkg/trading-trigger.js';
+import { createTradeTicket, createTradingLines, riskQuantity, ladderOrders, trailingStop, createOrderButton, createQuickTrade, liquidationPrice, tradeMarkers, type OrderIntent, type SimpleOrderIntent, type Fill } from '../../crates/ferrochart-wasm/pkg/trading.js';
 
 export async function example(canvas: HTMLCanvasElement): Promise<void> {
   await init();
@@ -88,6 +89,38 @@ export async function m4(canvas: HTMLCanvasElement, other: HTMLCanvasElement): P
   ticket.destroy();
   const lines = createTradingLines(chart, candles, { onModify: async ({ price }) => price > 0 });
   lines.set({ id: 'a', kind: 'stopLoss', price: 95, quantity: riskQuantity({ entry: 100, stop: 95, risk: 10, step: 0.1 }) });
+  const grid: SimpleOrderIntent[] = [
+    ...ladderOrders({ side: 'buy', from: 99, to: 95, count: 5, total: 1, quantityStep: 0.01 }),
+    ...ladderOrders({ side: 'sell', from: 101, to: 105, count: 5, total: 1, distribution: 'geometric', ratio: 2 }),
+  ];
+  const ladderPrice: number = ladderOrders({ side: 'buy', from: 2, to: 1, count: 2, total: 1 })[0].price;
+  const trail = trailingStop({ side: 'buy', percent: 1, activation: 105, priceStep: 0.01 });
+  const moved: number | null = trail.update(106);
+  const liq = liquidationPrice({ side: 'sell', entry: 100, quantity: 1, margin: 10, maintenanceRate: 0.005 });
+  if (liq !== null) lines.set({ id: 'liq', kind: 'liquidation', price: liq });
+  const fills: Fill[] = [{ id: 1, time: new Date(), price: 100, quantity: 1, side: 'buy' }];
+  const marks = tradeMarkers(fills, { times: new BigInt64Array([0n, 60_000n]), text: (m) => `${m.quantity} @ ${m.price}` });
+  candles.setMarkers([...marks, { time: 0, text: 'mine' }]);
+  console.log(grid, ladderPrice, moved, trail.stop, trail.active, marks[0]?.fills[0].price);
+  const id0: number = chart.drawings.add({ kind: 'horizontal_line', anchors: [{ time: 0, price: 100 }] });
+  const ob = createOrderButton(chart, candles, {
+    canvas, lastPrice: () => 100, quantity: () => 1, priceStep: 0.01,
+    onOrder: async (i) => console.log(i.side, i.type, i.price.toFixed(2)), text: { buyLimit: '限价买' },
+  });
+  const opened: boolean = ob.open(99);
+  ob.destroy();
+  const qt = createQuickTrade(chart, { canvas, onOrder: (i) => console.log(i.type === 'market', i.quantity), quantity: 1, confirm: false });
+  qt.setQuote({ bid: 99.5, ask: 100 });
+  qt.setQuote(null);
+  qt.quantity = 2;
+  console.log(opened, qt.quantity, qt.element.isConnected);
+  qt.destroy();
+  const trigger = createLineTrigger(chart, id0, { mode: 'crossUp', once: false, onTrigger: (e: LineTriggerEvent) => console.log(e.line, e.drawing) });
+  const fired: boolean = trigger.update(new Date(), 101, true);
+  const lineNow: number | null = trigger.lineAt(0n);
+  const li: number | null = logicalIndexOf(chart, 60_000);
+  console.log(fired, lineNow, li, trigger.active);
+  trigger.destroy();
   lines.destroy();
   const drawing: DrawingData = { kind: 'trend_line', anchors: [{ time: 0, price: 1 }, { time: 60_000, price: 2 }] };
   const id: number = chart.drawings.add(drawing);
