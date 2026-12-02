@@ -7,6 +7,8 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-02
+
 Chart trading: size a position by risk, place it from the chart and drag its
 lines. The engine reports what the user wants; sending orders stays with the
 application.

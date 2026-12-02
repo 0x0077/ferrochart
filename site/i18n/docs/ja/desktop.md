@@ -5,8 +5,8 @@
 
 ```toml
 [dependencies]
-ferrochart-core = "0.6"
-ferrochart-winit = "0.6"
+ferrochart-core = "0.7"
+ferrochart-winit = "0.7"
 ```
 
 ## データを表示するウィンドウ

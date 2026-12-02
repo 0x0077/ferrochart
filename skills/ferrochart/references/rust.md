@@ -15,8 +15,8 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-ferrochart-core = "0.6"
-ferrochart-winit = "0.6"
+ferrochart-core = "0.7"
+ferrochart-winit = "0.7"
 ```
 
 `src/main.rs`:
@@ -63,7 +63,7 @@ as `now_ms`, or `None`. It is an event-loop clock, not a substitute for bar
 UTC timestamps. Handle errors from `update_last`; do not recreate the chart
 for every feed update.
 
-For named indicators, add `ferrochart-indicators = "0.6"` to dependencies and
+For named indicators, add `ferrochart-indicators = "0.7"` to dependencies and
 import `ferrochart_indicators::named::ChartExt`. Before handing the chart to
 the window, use `chart.add_indicator_by_name(candles, "ema", &[("n", 20.into())])?`.
 
