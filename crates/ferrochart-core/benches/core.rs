@@ -323,12 +323,61 @@ fn pinch(c: &mut Criterion) {
     g.finish();
 }
 
+/// A frame of a 1m → 5m transition over 1M bars: pieces, camera and
+/// price ranges; the time cycles inside the 350 ms so it never ends.
+fn transition(c: &mut Criterion) {
+    use ferrochart_core::chart::Transition;
+    let mut g = c.benchmark_group("build_frame");
+    let data = random_walk(2, 1_000_000, START, INTERVAL).unwrap();
+    let mut five = OhlcColumns {
+        time: Vec::new(),
+        open: Vec::new(),
+        high: Vec::new(),
+        low: Vec::new(),
+        close: Vec::new(),
+        volume: Some(Vec::new()),
+    };
+    for k in 0..data.time.len() {
+        let t = START + (data.time[k] - START).div_euclid(5 * INTERVAL) * 5 * INTERVAL;
+        let v = data.volume.as_ref().map_or(0.0, |v| v[k]);
+        let vol = five.volume.as_mut().unwrap();
+        if five.time.last() == Some(&t) {
+            let n = five.time.len() - 1;
+            five.high[n] = five.high[n].max(data.high[k]);
+            five.low[n] = five.low[n].min(data.low[k]);
+            five.close[n] = data.close[k];
+            vol[n] += v;
+        } else {
+            five.time.push(t);
+            five.open.push(data.open[k]);
+            five.high.push(data.high[k]);
+            five.low.push(data.low[k]);
+            five.close.push(data.close[k]);
+            vol.push(v);
+        }
+    }
+    let (mut chart, id) = loaded_chart(&data);
+    chart.begin_transition(Transition::default());
+    chart.set_data(id, SeriesData::Ohlc(five)).unwrap();
+    chart.build_frame(0.0, &MonoMeasurer);
+    let mut step = 0_u32;
+    g.bench_function("transition_1M", |b| {
+        b.iter(|| {
+            step = (step + 1) % 21;
+            chart.build_frame(f64::from(step) * 16.0, &MonoMeasurer);
+            black_box(chart.frame().layers[1].cmds.len())
+        });
+    });
+    g.finish();
+}
+
 criterion_group!(
     benches,
     set_data,
     build_frame,
     bar_flags,
     pinch,
+    transition,
     update_last
 );
 criterion_main!(benches);

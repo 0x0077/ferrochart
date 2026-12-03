@@ -20,10 +20,11 @@ use ferrochart_core::pane::PaneOptions;
 use ferrochart_core::price_scale::{PriceScaleMode, ScaleSide};
 use ferrochart_core::render::Renderer;
 use ferrochart_core::testing::{
-    at_price_markers_scene, band_scene, bar_flags_scene, cjk_text_scene, clustered_markers_scene,
-    compact_positions_scene, drawings_scene, drawings2_scene, image_markers_scene,
-    merged_axis_scene, percentage_scene, points_scene, positions_scene, quote_card_scene,
-    random_walk, series_kinds_scene, synced_scene, transform_scene,
+    TransitionCase, at_price_markers_scene, band_scene, bar_flags_scene, cjk_text_scene,
+    clustered_markers_scene, compact_positions_scene, drawings_scene, drawings2_scene,
+    image_markers_scene, merged_axis_scene, percentage_scene, points_scene, positions_scene,
+    quote_card_scene, random_walk, series_kinds_scene, synced_scene, transform_scene,
+    transition_scene,
 };
 use ferrochart_core::theme::Theme;
 use ferrochart_core::{Chart, ChartOptions};
@@ -44,6 +45,14 @@ const CHANNEL_TOLERANCE: u8 = 2;
 /// ellipses; coverage rounding differs by up to 4/255 on their edges.
 const MARK_TOLERANCE: u8 = 4;
 const PIXEL_FRACTION: f64 = 0.001;
+/// Transition frames: a merged or split bar is drawn as several
+/// translucent pieces whose alphas compose to one bar; each blend rounds to
+/// 8 bits, differently on the two backends, so stacked pieces drift by a
+/// few levels.
+const STACK_TOLERANCE: u8 = 6;
+/// 1h → Renko: an hourly volume bar splits into a dozen or more bricks of
+/// small alpha; the geometry matches, the stacked color drifts further.
+const DEEP_STACK_TOLERANCE: u8 = 40;
 
 #[derive(Clone, Copy)]
 enum Density {
@@ -375,6 +384,15 @@ fn check(name: &str, theme: Theme, density: Density) {
     };
     let discs = matches!(density, Density::ColorGlyphs);
     let actual = render_with(ctx, &mut chart(theme, density), discs);
+    let tolerance = match density {
+        Density::Transform(SeriesKind::PointFigure) => MARK_TOLERANCE,
+        _ => CHANNEL_TOLERANCE,
+    };
+    compare(name, &actual, tolerance);
+}
+
+/// Compares `actual` with the CPU golden `name`.
+fn compare(name: &str, actual: &[u8], tolerance: u8) {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../ferrochart-render-cpu/tests/golden")
         .join(format!("{name}.png"));
@@ -386,17 +404,13 @@ fn check(name: &str, theme: Theme, density: Density) {
         (W as u32, H as u32),
         "{name}: size differs"
     );
-    let tolerance = match density {
-        Density::Transform(SeriesKind::PointFigure) => MARK_TOLERANCE,
-        _ => CHANNEL_TOLERANCE,
-    };
-    let n = differing_by(&actual, expected.as_raw(), tolerance);
+    let n = differing_by(actual, expected.as_raw(), tolerance);
     let limit = f64::from(expected.width() * expected.height()) * PIXEL_FRACTION;
     if n as f64 > limit {
         let out = std::env::temp_dir().join(format!("ferrochart-wgpu-golden-{name}.actual.png"));
         let _ = image::save_buffer(
             &out,
-            &actual,
+            actual,
             W as u32,
             H as u32,
             image::ExtendedColorType::Rgba8,
@@ -994,4 +1008,79 @@ fn golden_shared_resources_match_own() {
             assert_eq!(differing(&shared_px, &own.read_pixels().unwrap()), 0);
         }
     }
+}
+
+/// Golden frames of a transition at 25, 50 and 75 % of its time (r30), against the CPU
+/// goldens.
+fn check_transition(name: &str, case: TransitionCase, tolerance: u8) {
+    let Some(ctx) = ctx() else {
+        return;
+    };
+    for (p, tag) in [(0.25, 25), (0.5, 50), (0.75, 75)] {
+        let mut chart = Chart::new(ChartOptions {
+            theme: Theme::light(),
+            ..ChartOptions::default()
+        });
+        chart.resize(SizeCss { w: W, h: H }, 1.0);
+        let mut renderer = WgpuRenderer::offscreen(ctx);
+        let font = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../ferrochart-render-cpu/tests/fonts/NotoSansSC-subset.otf");
+        renderer
+            .text_engine_mut()
+            .add_fallback_font(std::fs::read(font).unwrap())
+            .unwrap();
+        let t0 = transition_scene(&mut chart, START, case, &renderer.measurer()).unwrap();
+        chart.build_frame(t0 + p * 350.0, &renderer.measurer());
+        assert!(chart.is_animating(), "{case:?} at {p}");
+        renderer.render(chart.frame(), &chart.data_view()).unwrap();
+        let actual = renderer.read_pixels().unwrap();
+        compare(
+            &format!("light_transition_{name}_{tag}"),
+            &actual,
+            tolerance,
+        );
+    }
+}
+
+#[test]
+fn golden_transition_1m_to_5m() {
+    check_transition("1m_5m", TransitionCase::OneToFive, STACK_TOLERANCE);
+}
+
+#[test]
+fn golden_transition_5m_to_1m() {
+    check_transition("5m_1m", TransitionCase::FiveToOne, STACK_TOLERANCE);
+}
+
+#[test]
+fn golden_transition_45m_to_1h() {
+    check_transition("45m_1h", TransitionCase::FortyFiveToHour, STACK_TOLERANCE);
+}
+
+#[test]
+fn golden_transition_1h_to_renko() {
+    check_transition(
+        "1h_renko",
+        TransitionCase::HourToRenko,
+        DEEP_STACK_TOLERANCE,
+    );
+}
+
+#[test]
+fn golden_transition_daily_to_weekly() {
+    check_transition("1d_1w", TransitionCase::DailyToWeekly, STACK_TOLERANCE);
+}
+
+#[test]
+fn golden_transition_candles_to_line() {
+    check_transition(
+        "candles_line",
+        TransitionCase::CandlesToLine,
+        STACK_TOLERANCE,
+    );
+}
+
+#[test]
+fn golden_transition_fade() {
+    check_transition("fade", TransitionCase::Fade, STACK_TOLERANCE);
 }

@@ -1,4 +1,4 @@
-<!-- source: ebac567ea9 -->
+<!-- source: d01c62107c -->
 # 데스크톱 (Rust + winit)
 
 `ferrochart-winit`는 창을 열고, wgpu로 렌더링하며, 마우스·트랙패드·키보드 입력을

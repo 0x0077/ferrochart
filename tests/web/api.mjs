@@ -41,6 +41,8 @@ async function run(name, renderer, port) {
         await page.keyboard.type(req.text);
       } else if (req.type === 'key') {
         await page.keyboard.press(req.key);
+      } else if (req.type === 'reducedMotion') {
+        await page.emulateMedia({ reducedMotion: req.value });
       } else if (req.type === 'move') {
         await page.mouse.move(req.x, req.y);
       } else if (req.type === 'drag') {

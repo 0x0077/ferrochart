@@ -1,4 +1,4 @@
-import { bars, create, load } from './build';
+import { UI, bars, create, load } from './build';
 import type { Category } from './types';
 
 /** A legend in the top-left corner of `pane`, drawn by a layer plugin. */
@@ -30,9 +30,6 @@ function step() {
   if (closed) { next++; tick = 0; }
   return { time: bars.time[i], price, closed };
 }`;
-
-/** `ui(tag, css, parent?)`: an element over the chart, removed by the example's `stop`. */
-const UI = 'const ui = (tag, css, parent = canvas.parentElement) => parent.appendChild(Object.assign(document.createElement(tag), { style: css }));';
 
 export const execution: Category = {
   id: 'execution',

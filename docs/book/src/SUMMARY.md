@@ -15,6 +15,7 @@
 
 - [Series types](series.md)
 - [Data and real-time updates](data.md)
+- [Transitions](transitions.md)
 - [Price scale and panes](price-scale.md)
 - [Time scale and viewport](time-scale.md)
 - [Crosshair and events](crosshair-events.md)

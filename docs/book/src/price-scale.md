@@ -101,7 +101,8 @@ chart.applyPriceScaleOptions({ margins: { top: 0.2, bottom: 0.1 } }, pane);
 
 const s = chart.priceScale();
 // { mode: 'logarithmic', autoScale: true, inverted: false,
-//   margins: { top: 0.1, bottom: 0.1 }, range: { low: 98.2, high: 112.7 } }
+//   margins: { top: 0.1, bottom: 0.1 }, range: { low: 98.2, high: 112.7 },
+//   smoothing: 0 }
 ```
 
 | Option | Type | Default | Meaning |
@@ -111,13 +112,14 @@ const s = chart.priceScale();
 | `inverted` | `boolean` | `false` | Higher prices drawn lower |
 | `margins` | `{ top, bottom }` | `{ top: 0.1, bottom: 0.1 }` | Empty space above and below the data, as fractions of the pane height |
 | `range` | `{ low, high }` | follows the data | The price range shown (without margins). Setting it turns auto-scaling off. |
+| `smoothing` | `number` | `0` | Time constant in ms with which auto-scaling eases to a new range, see [Smoothing](#smoothing) |
 
 `priceScale().range` is always the range currently shown, also while
 auto-scaling.
 
 The options are applied in the order `mode`, `margins`, `inverted`, `range`,
-`autoScale`. An invalid value throws; options before it in this order have
-already been applied.
+`autoScale`, `smoothing`. An invalid value throws and leaves the scale as it
+was: either all the options are applied or none.
 
 ### Modes
 
@@ -180,6 +182,31 @@ sometimes used for bond yields against prices, or for an inverse pair.
 ```ts
 chart.applyPriceScaleOptions({ inverted: true });
 ```
+
+### Smoothing
+
+By default an auto-scaled range jumps to the new high and low as soon as the
+visible data needs it. `smoothing` makes it ease there instead: it is a time
+constant in milliseconds (default 0, off). With smoothing on, the range glides
+when live updates push the price past the edge, while panning and zooming, and
+after a [transition](transitions.md).
+
+```ts
+chart.applyPriceScaleOptions({ smoothing: 150 });
+console.log(chart.priceScale().smoothing); // 150
+```
+
+Only automatic changes are smoothed. Dragging the price axis, resetting it
+with a double-click and turning `autoScale` on change the range at once.
+`smoothing` must be a finite number of 0 or more, or it throws.
+
+In the other languages:
+
+| Language | Call |
+|---|---|
+| Python | `chart.apply_price_scale_options(smoothing=150)` |
+| Rust | `chart.price_scale(pane, ScaleSide::Right)` then `.set_smoothing_ms(150.0)?` |
+| C | `ferrochart_set_price_smoothing(chart, FERROCHART_MAIN_PANE, FERROCHART_SCALE_RIGHT, 150.0f)` |
 
 ## Example: comparing two symbols
 

@@ -1,4 +1,4 @@
-<!-- source: 64c3228c9e -->
+<!-- source: 1b7cd0c9a8 -->
 # Summary
 
 [簡介](introduction.md)
@@ -16,6 +16,7 @@
 
 - [系列類型](series.md)
 - [資料與即時更新](data.md)
+- [轉場動畫](transitions.md)
 - [價格軸與窗格](price-scale.md)
 - [時間軸與視窗範圍](time-scale.md)
 - [十字游標與事件](crosshair-events.md)

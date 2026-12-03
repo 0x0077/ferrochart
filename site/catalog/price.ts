@@ -1,4 +1,4 @@
-import { bars, candles, create, stream, view } from './build';
+import { UI, bars, candles, create, stream, view } from './build';
 import type { BarsSpec } from './build';
 import type { Category } from './types';
 
@@ -22,6 +22,25 @@ const inView = (ctx) => ({
 /** A candlestick series that only scales the axis and feeds the crosshair. */
 const HIDDEN = `// Invisible candles keep the price scale and the crosshair; a layer draws the bars.
 chart.addCandlestickSeries({ color: 'transparent', downColor: 'transparent' }).setData(bars);`;
+
+/** `tabs(names, pick, first)`: buttons over the chart; `pick(name)` runs when
+ * another one is clicked. Defines `bar` (removed by the example's `stop`). */
+const TABS = `${UI}
+const bar = ui('div', 'position:absolute;left:12px;top:10px;display:flex;flex-wrap:wrap;gap:2px;z-index:2;background:#11141bdd;border:1px solid #ffffff14;border-radius:8px;padding:3px');
+function tabs(names, pick, first) {
+  const buttons = names.map((name) => {
+    const b = ui('button', 'font:600 12px system-ui;border:0;border-radius:6px;padding:5px 10px;cursor:pointer', bar);
+    b.textContent = name;
+    b.onclick = () => { if (b.dataset.on !== '1') { select(name); pick(name); } };
+    return b;
+  });
+  const select = (name) => buttons.forEach((b) => {
+    b.dataset.on = b.textContent === name ? '1' : '';
+    b.style.background = b.dataset.on ? '#ffffff22' : 'none';
+    b.style.color = b.dataset.on ? '#fff' : '#9aa3b5';
+  });
+  select(first);
+}`;
 
 export const price: Category = {
   id: 'price',
@@ -714,6 +733,111 @@ await open('BTC');
 const stop = () => clearInterval(timer); // then pool.destroy() and chart.destroy()`,
       about: 'Thirty pairs with a 24-hour sparkline each and prices that refresh every 2 seconds. The sparklines are charts from one pool sharing a GPU device, so a page of many small charts stays within the browser\'s limit of WebGL contexts.',
       api: ['FerroChart.createPool', "preset: 'sparkline'", 'theme object', "addSeries('baseline')"],
+    },
+    {
+      id: 'period-switch',
+      title: 'Period switch',
+      group: 'Transitions',
+      code: `${create()}
+${bars({ symbol: 'BTCUSD', interval: '1m', count: 14400 })}
+// Every period is aggregated here from the same ten days of one-minute bars,
+// so each button shows the same market: bars by floor(time / period).
+const agg = (minutes) => {
+  const ms = minutes * 60_000, out = { time: [], open: [], high: [], low: [], close: [], volume: [] };
+  bars.time.forEach((t, i) => {
+    const start = Math.floor(t / ms) * ms, k = out.time.length - 1;
+    if (out.time[k] !== start) {
+      out.time.push(start); out.open.push(bars.open[i]); out.high.push(bars.high[i]);
+      out.low.push(bars.low[i]); out.close.push(bars.close[i]); out.volume.push(bars.volume[i]);
+    } else {
+      out.high[k] = Math.max(out.high[k], bars.high[i]); out.low[k] = Math.min(out.low[k], bars.low[i]);
+      out.close[k] = bars.close[i]; out.volume[k] += bars.volume[i];
+    }
+  });
+  return out;
+};
+const PERIODS = { '1m': 1, '5m': 5, '15m': 15, '45m': 45, '1h': 60, '4h': 240 };
+const candles = chart.addCandlestickSeries();
+chart.addVolumeSeries(candles);
+candles.setData(agg(15));
+// The auto-scaled price range eases to the new bars instead of jumping.
+chart.applyPriceScaleOptions({ smoothing: 150 });
+${view(8)}
+
+${TABS}
+// Bars merge and split by time overlap, for any pair of periods.
+tabs(Object.keys(PERIODS), (p) => {
+  chart.beginTransition();
+  candles.setData(agg(PERIODS[p]));
+}, '15m');
+const stop = () => bar.remove(); // call before chart.destroy()`,
+      about: 'One market in six periods: on a click, `beginTransition` makes the candles merge into the longer period or split into the shorter one by time instead of jumping, uneven pairs such as 45m and 1h included. With price scale `smoothing`, the auto-scaled range eases along.',
+      api: ['beginTransition', 'applyPriceScaleOptions({ smoothing })', 'setData'],
+    },
+    {
+      id: 'type-switch',
+      title: 'Chart type switch',
+      group: 'Transitions',
+      code: `${create()}
+${bars({ symbol: 'ETHUSD', interval: '1h', count: 720 })}
+// Volume in a pane below as a histogram with its own data: it stays while the
+// price series is replaced (a volume series goes with the candles it reads).
+chart.addSeries('histogram', { pricePrecision: 0, lastValueVisible: false, priceLineVisible: false }, chart.addPane(0.3)).setData({
+  time: bars.time,
+  value: bars.volume,
+  color: bars.close.map((c, i) => (c >= bars.open[i] ? '#2ee6b680' : '#ff5d7380')),
+});
+const TYPES = {
+  Candles: () => chart.addCandlestickSeries(),
+  Line: () => chart.addSeries('line', { color: '#4cc9f0', lineWidth: 2 }),
+  'Heikin-Ashi': () => chart.addSeries('heikinAshi'),
+};
+const show = (type) => {
+  const s = TYPES[type]();
+  s.setData(type === 'Line' ? { time: bars.time, value: bars.close } : bars);
+  return s;
+};
+let price = show('Candles');
+chart.applyPriceScaleOptions({ smoothing: 150 });
+${view(8)}
+
+${TABS}
+// Remove the old series and add the new one in the same transition: candles
+// fold into their closes, or reshape into Heikin-Ashi.
+tabs(Object.keys(TYPES), (type) => {
+  chart.beginTransition();
+  price.remove();
+  price = show(type);
+}, 'Candles');
+const stop = () => bar.remove(); // call before chart.destroy()`,
+      about: 'Candles, a line of the closes and Heikin-Ashi on the same bars. After `beginTransition`, removing one series and adding the next is a single motion: candle bodies fold into the line or reshape into averaged candles, while the volume pane stays put.',
+      api: ['beginTransition', 'Series.remove', "addSeries('heikinAshi')", "addSeries('line')"],
+    },
+    {
+      id: 'symbol-switch',
+      title: 'Symbol switch',
+      group: 'Transitions',
+      code: `${create()}
+const load = (symbol) => fetch(\`/api/bars?symbol=\${symbol}&interval=1h&count=720\`).then((r) => r.json());
+const candles = chart.addCandlestickSeries();
+chart.addVolumeSeries(candles);
+candles.setData(await load('BTCUSD'));
+${view(8)}
+
+${TABS}
+// Another market is not the same bars in a new shape, so it fades instead of
+// morphing. beginTransition comes after the fetch, right before setData; a
+// newer click wins over a slower answer.
+let latest = 0;
+tabs(['BTCUSD', 'ETHUSD', 'SOLUSD'], async (symbol) => {
+  const ask = ++latest, bars = await load(symbol);
+  if (ask !== latest) return;
+  chart.beginTransition({ kind: 'fade' });
+  candles.setData(bars);
+}, 'BTCUSD');
+const stop = () => bar.remove(); // call before chart.destroy()`,
+      about: 'Three markets on one chart: `beginTransition({ kind: \'fade\' })` before `setData` cross-fades the old candles and price scale into the new ones, since another symbol has no bars to morph from.',
+      api: ["beginTransition({ kind: 'fade' })", 'setData'],
     },
   ],
 };

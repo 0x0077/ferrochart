@@ -179,6 +179,10 @@ export interface PriceScaleOptions {
   /** Fractions of the pane height. */
   margins?: { top: number; bottom: number };
   range?: { low: number; high: number };
+  /** Time constant of auto-scaling, ms: the shown range eases toward a new
+   *  one instead of jumping (live updates, pans, transitions). Default 0
+   *  (off). */
+  smoothing?: number;
 }
 
 export interface LogicalRange { from: number; to: number }
@@ -692,6 +696,7 @@ impl FerroChart {
             set(&r, "low", &s.range().0.into());
             set(&r, "high", &s.range().1.into());
             set(&o, "range", &r.into());
+            set(&o, "smoothing", &f64::from(s.smoothing_ms()).into());
             Some(JsValue::from(o))
         })?
         .ok_or_else(|| js_err("unknown pane"))
@@ -735,6 +740,12 @@ impl FerroChart {
         if range.is_some() && auto == Some(true) {
             return Err(js_err("range turns autoScale off; pass one or the other"));
         }
+        // Checked here so that applying it below cannot fail.
+        let smoothing = match js::opt_f64(options, "smoothing")? {
+            None => None,
+            Some(v) if v.is_finite() && v >= 0.0 && v <= f64::from(f32::MAX) => Some(v as f32),
+            Some(_) => return Err(js_err("'smoothing' must be a finite number of ms >= 0")),
+        };
         self.with_chart(|c| -> Result<(), JsError> {
             let pane = pane_id(pane, c);
             let s = c
@@ -763,6 +774,9 @@ impl FerroChart {
                 }
                 if let Some(a) = auto {
                     s.set_auto_scale(a);
+                }
+                if let Some(ms) = smoothing {
+                    s.set_smoothing_ms(ms).map_err(js_err)?;
                 }
                 Ok(())
             };

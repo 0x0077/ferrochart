@@ -1628,3 +1628,209 @@ pub fn quote_card_scene(
     chart.fit_content();
     Ok(series)
 }
+
+/// The cases of [`transition_scene`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TransitionCase {
+    /// 1-minute candles with volume into 5-minute ones (bars merge).
+    OneToFive,
+    /// 5-minute candles into 1-minute ones (bars split).
+    FiveToOne,
+    /// 45-minute candles into hourly ones (periods that don't divide).
+    FortyFiveToHour,
+    /// Hourly candles into Renko bricks (a transform series).
+    HourToRenko,
+    /// Weekday daily candles (weekend gaps) into weekly ones.
+    DailyToWeekly,
+    /// Candles with volume into a line of their closes.
+    CandlesToLine,
+    /// A symbol switch: one market fades into another at three times its
+    /// price.
+    Fade,
+}
+
+/// `src` aggregated into bars of `period` ms, aligned to `origin`.
+fn aggregate(src: &OhlcColumns, origin: Timestamp, period: i64) -> OhlcColumns {
+    let mut out = OhlcColumns {
+        time: Vec::new(),
+        open: Vec::new(),
+        high: Vec::new(),
+        low: Vec::new(),
+        close: Vec::new(),
+        volume: src.volume.as_ref().map(|_| Vec::new()),
+    };
+    for k in 0..src.time.len() {
+        let t = origin + (src.time[k] - origin).div_euclid(period) * period;
+        let v = src.volume.as_ref().map_or(0.0, |v| v[k]);
+        let n = out.time.len();
+        if n > 0 && out.time[n - 1] == t {
+            out.high[n - 1] = out.high[n - 1].max(src.high[k]);
+            out.low[n - 1] = out.low[n - 1].min(src.low[k]);
+            out.close[n - 1] = src.close[k];
+            if let Some(ov) = out.volume.as_mut() {
+                ov[n - 1] += v;
+            }
+        } else {
+            out.time.push(t);
+            out.open.push(src.open[k]);
+            out.high.push(src.high[k]);
+            out.low.push(src.low[k]);
+            out.close.push(src.close[k]);
+            if let Some(ov) = out.volume.as_mut() {
+                ov.push(v);
+            }
+        }
+    }
+    out
+}
+
+/// Golden scene of a transition: lays out the old picture (one frame
+/// at time 0 with `text`), begins a 350 ms transition of `case`, replaces
+/// the data and builds the frame that starts it. Returns the time it starts
+/// at; a frame built at that time + `p` × 350 ms shows progress `p`.
+///
+/// # Errors
+///
+/// The chart's errors.
+///
+/// # Examples
+///
+/// ```
+/// use ferrochart_core::geom::SizeCss;
+/// use ferrochart_core::testing::{MonoMeasurer, TransitionCase, transition_scene};
+/// use ferrochart_core::{Chart, ChartOptions};
+///
+/// let mut chart = Chart::new(ChartOptions::default());
+/// chart.resize(SizeCss { w: 800.0, h: 450.0 }, 1.0);
+/// let t0 = transition_scene(&mut chart, 0, TransitionCase::OneToFive, &MonoMeasurer)?;
+/// chart.build_frame(t0 + 175.0, &MonoMeasurer);
+/// assert!(chart.is_animating());
+/// # Ok::<(), ferrochart_core::Error>(())
+/// ```
+pub fn transition_scene(
+    chart: &mut Chart,
+    start_time: Timestamp,
+    case: TransitionCase,
+    text: &dyn crate::text::TextMeasurer,
+) -> Result<f64> {
+    use crate::chart::{Transition, TransitionKind};
+    use crate::transform::Renko;
+    const MIN: i64 = 60_000;
+    const HOUR: i64 = 60 * MIN;
+    const DAY: i64 = 24 * HOUR;
+    let pane = chart.main_pane();
+    let candles = |chart: &mut Chart| -> Result<_> {
+        let id = chart.add_series(pane, SeriesKind::Candlestick, SeriesOptions::default())?;
+        chart.add_series(pane, SeriesKind::Volume, SeriesOptions::volume_of(id))?;
+        Ok(id)
+    };
+    let minutes = random_walk(31, 6_000, start_time, MIN)?;
+    let id = candles(chart)?;
+    let (old, spacing) = match case {
+        TransitionCase::OneToFive | TransitionCase::CandlesToLine | TransitionCase::Fade => {
+            (minutes.clone(), 6.0)
+        }
+        TransitionCase::FiveToOne => (aggregate(&minutes, start_time, 5 * MIN), 10.0),
+        TransitionCase::FortyFiveToHour => (aggregate(&minutes, start_time, 45 * MIN), 14.0),
+        TransitionCase::HourToRenko => (aggregate(&minutes, start_time, HOUR), 9.0),
+        TransitionCase::DailyToWeekly => (weekdays(start_time)?, 7.0),
+    };
+    chart.set_data(id, SeriesData::Ohlc(old.clone()))?;
+    chart.time_scale().set_bar_spacing(spacing);
+    chart.build_frame(0.0, text);
+
+    let kind = if case == TransitionCase::Fade {
+        TransitionKind::Fade
+    } else {
+        TransitionKind::Morph
+    };
+    chart.begin_transition(Transition {
+        duration_ms: 350.0,
+        kind,
+    });
+    match case {
+        TransitionCase::OneToFive => {
+            chart.set_data(
+                id,
+                SeriesData::Ohlc(aggregate(&minutes, start_time, 5 * MIN)),
+            )?;
+        }
+        TransitionCase::FiveToOne => chart.set_data(id, SeriesData::Ohlc(minutes))?,
+        TransitionCase::FortyFiveToHour => {
+            chart.set_data(id, SeriesData::Ohlc(aggregate(&minutes, start_time, HOUR)))?;
+        }
+        TransitionCase::HourToRenko => {
+            chart.remove_series(id)?;
+            let renko = chart.add_transform_series(
+                pane,
+                Box::new(Renko::fixed(0.4)?),
+                SeriesOptions::default(),
+            )?;
+            chart.add_series(pane, SeriesKind::Volume, SeriesOptions::volume_of(renko))?;
+            chart.set_data(renko, SeriesData::Ohlc(old))?;
+        }
+        TransitionCase::DailyToWeekly => {
+            // Weeks start on Monday; 1970-01-05 was one.
+            let weeks = aggregate(&old, 4 * DAY, 7 * DAY);
+            chart.set_data(id, SeriesData::Ohlc(weeks))?;
+        }
+        TransitionCase::CandlesToLine => {
+            chart.remove_series(id)?;
+            let line = chart.add_series(pane, SeriesKind::Line, SeriesOptions::default())?;
+            chart.set_data(
+                line,
+                SeriesData::Value(ValueColumns {
+                    time: old.time,
+                    value: old.close,
+                    color: None,
+                }),
+            )?;
+        }
+        TransitionCase::Fade => {
+            let mut other = random_walk(32, 6_000, start_time, MIN)?;
+            for v in [
+                &mut other.open,
+                &mut other.high,
+                &mut other.low,
+                &mut other.close,
+            ] {
+                for x in v.iter_mut() {
+                    *x *= 3.0;
+                }
+            }
+            chart.set_data(id, SeriesData::Ohlc(other))?;
+        }
+    }
+    let t0 = 1_000.0;
+    chart.build_frame(t0, text);
+    Ok(t0)
+}
+
+/// Two years of daily candles on weekdays only (weekend gaps).
+fn weekdays(start_time: Timestamp) -> Result<OhlcColumns> {
+    const DAY: i64 = 86_400_000;
+    let all = random_walk(33, 730, start_time, DAY)?;
+    let mut out = OhlcColumns {
+        time: Vec::new(),
+        open: Vec::new(),
+        high: Vec::new(),
+        low: Vec::new(),
+        close: Vec::new(),
+        volume: Some(Vec::new()),
+    };
+    for k in 0..all.time.len() {
+        // 1970-01-01 was a Thursday: days 2 and 3 of the week are the weekend.
+        if matches!(all.time[k].div_euclid(DAY).rem_euclid(7), 2 | 3) {
+            continue;
+        }
+        out.time.push(all.time[k]);
+        out.open.push(all.open[k]);
+        out.high.push(all.high[k]);
+        out.low.push(all.low[k]);
+        out.close.push(all.close[k]);
+        if let (Some(ov), Some(v)) = (out.volume.as_mut(), all.volume.as_ref()) {
+            ov.push(v[k]);
+        }
+    }
+    Ok(out)
+}

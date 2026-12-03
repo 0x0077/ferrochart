@@ -51,6 +51,7 @@ int main(void) {
     FerroChartAppearance look;
     FerroChartCrosshairStyle cross;
     const uint8_t junk[3] = {1, 2, 3};
+    float progress = 0;
 
     printf("FerroChart %s\n", ferrochart_version());
 
@@ -181,6 +182,24 @@ int main(void) {
     if (ferrochart_needs_redraw(chart) == 1) {
         CHECK(ferrochart_render_rgba(chart, 16, pixels, stride, len));
     }
+
+    /* Transitions (r30): a morph animated by the render clock. */
+    EXPECT(ferrochart_begin_transition(chart, 350, 42) == FERROCHART_ERR_INVALID_ARGUMENT);
+    EXPECT(ferrochart_set_price_smoothing(chart, FERROCHART_MAIN_PANE, 9, 100) == FERROCHART_ERR_INVALID_ARGUMENT);
+    CHECK(ferrochart_set_price_smoothing(chart, FERROCHART_MAIN_PANE, FERROCHART_SCALE_RIGHT, 120));
+    CHECK(ferrochart_transition_progress(chart, &progress));
+    EXPECT(progress == -1.0f);
+    CHECK(ferrochart_begin_transition(chart, 350, FERROCHART_TRANSITION_MORPH));
+    CHECK(ferrochart_set_data_ohlc(chart, candles, t, o, h, l, c, v, N / 2));
+    for (i = 0; i < 5; i++) {
+        CHECK(ferrochart_render_rgba(chart, 1000 + 100 * i, pixels, stride, len));
+        CHECK(ferrochart_transition_progress(chart, &progress));
+        EXPECT(i == 0 || i == 4 || (progress > 0.0f && progress < 1.0f));
+    }
+    EXPECT(progress == -1.0f);
+    CHECK(ferrochart_begin_transition(chart, 350, FERROCHART_TRANSITION_FADE));
+    CHECK(ferrochart_finish_transition(chart));
+    CHECK(ferrochart_render_rgba(chart, 2000, pixels, stride, len));
     free(pixels);
     ferrochart_destroy(chart);
     printf("ok\n");

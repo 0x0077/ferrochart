@@ -41,6 +41,9 @@ function basePrelude(d: { code: string; side?: boolean; live?: boolean }): strin
   return `import { ${used.join(', ')} } from '@ferrochart/core';\n\n${canvases}\n${d.live ? LIVE_NOTE : DATA_NOTE}`;
 }
 
+/** `ui(tag, css, parent?)`: an element over the chart, removed by the example's `stop`. */
+export const UI = 'const ui = (tag, css, parent = canvas.parentElement) => parent.appendChild(Object.assign(document.createElement(tag), { style: css }));';
+
 /** A FerroPlot on `canvas` (or `side`). */
 export function plot(target = 'canvas', name = 'plot'): string {
   return `const ${name} = await FerroPlot.create(${target}, { theme: 'dark' });`;

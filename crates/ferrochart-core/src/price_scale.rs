@@ -121,7 +121,28 @@ pub struct PriceScale {
     inverted: bool,
     margins: (f32, f32),
     range: (f64, f64),
+    /// Smoothing time constant of auto-scaling in ms; 0: off.
+    smoothing_ms: f32,
+    /// Range auto-scaling aims at (before smoothing).
+    target: (f64, f64),
+    smooth: Smooth,
     pub(crate) changed: bool,
+}
+
+/// Per-frame state of auto-scale smoothing.
+#[derive(Clone, Copy, Debug)]
+struct Smooth {
+    /// Range at the start of the frame.
+    from: (f64, f64),
+    /// Share of the way to the target covered in this frame (1: jump).
+    step: f64,
+    /// Plot height of the last frame (physical px), for the settle test.
+    px: f64,
+    /// The range has followed the data at least once since auto-scaling
+    /// was (re)enabled; otherwise the first fit jumps.
+    fitted: bool,
+    /// Not at the target yet.
+    settling: bool,
 }
 
 impl PriceScale {
@@ -132,7 +153,100 @@ impl PriceScale {
             inverted: false,
             margins,
             range: (0.0, 1.0),
+            smoothing_ms: 0.0,
+            target: (0.0, 1.0),
+            smooth: Smooth {
+                from: (0.0, 1.0),
+                step: 1.0,
+                px: 0.0,
+                fitted: false,
+                settling: false,
+            },
             changed: true,
+        }
+    }
+
+    /// Smoothing time constant of auto-scaling in milliseconds; 0 (the
+    /// default) is off.
+    pub fn smoothing_ms(&self) -> f32 {
+        self.smoothing_ms
+    }
+
+    /// Smooths auto-scaling: when the range the visible data needs
+    /// changes (live updates, panning, zooming), the shown range moves
+    /// toward it by `1 − exp(−Δt / ms)` per frame instead of jumping, until
+    /// both ends are within half a physical pixel. Dragging the axis, a
+    /// reset by double click and turning auto-scaling on are not smoothed.
+    /// 0 turns it off.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidArgument`] unless `ms` is finite and not negative.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use ferrochart_core::{Chart, ChartOptions};
+    /// use ferrochart_core::price_scale::ScaleSide;
+    ///
+    /// let mut chart = Chart::new(ChartOptions::default());
+    /// let pane = chart.main_pane();
+    /// let scale = chart.price_scale(pane, ScaleSide::Right).unwrap();
+    /// scale.set_smoothing_ms(120.0)?;
+    /// assert_eq!(scale.smoothing_ms(), 120.0);
+    /// assert!(scale.set_smoothing_ms(f32::NAN).is_err());
+    /// # Ok::<(), ferrochart_core::Error>(())
+    /// ```
+    pub fn set_smoothing_ms(&mut self, ms: f32) -> Result<()> {
+        if !(ms.is_finite() && ms >= 0.0) {
+            return Err(Error::InvalidArgument(
+                "smoothing must be a finite number of milliseconds, not negative",
+            ));
+        }
+        self.smoothing_ms = ms;
+        self.smooth.settling = false;
+        Ok(())
+    }
+
+    /// Start of a frame: `dt_ms` since the last one, `height` of the plot.
+    pub(crate) fn begin_frame(&mut self, dt_ms: f64, height: f64) {
+        self.smooth.from = self.range;
+        self.smooth.px = height;
+        self.smooth.step = if self.smoothing_ms > 0.0 && self.smooth.fitted {
+            1.0 - (-dt_ms / f64::from(self.smoothing_ms)).exp()
+        } else {
+            1.0
+        };
+        self.smooth.settling = false;
+    }
+
+    /// The shown range has not reached the auto-scale target yet.
+    pub(crate) fn settling(&self) -> bool {
+        self.smooth.settling
+    }
+
+    /// The range auto-scaling aims at in this frame.
+    pub(crate) fn target(&self) -> (f64, f64) {
+        self.target
+    }
+
+    /// Shows the range between `from` (progress 0) and `to` (progress 1),
+    /// interpolated where the scale is linear.
+    pub(crate) fn blend(&mut self, from: (f64, f64), to: (f64, f64), p: f64) {
+        let ok = |r: (f64, f64)| {
+            r.0.is_finite()
+                && r.1.is_finite()
+                && r.0 < r.1
+                && (self.mapping() == PriceMapping::Linear || r.0 > 0.0)
+        };
+        if !ok(from) || !ok(to) {
+            return;
+        }
+        let lo = self.f_inv(self.f(from.0) + (self.f(to.0) - self.f(from.0)) * p);
+        let hi = self.f_inv(self.f(from.1) + (self.f(to.1) - self.f(from.1)) * p);
+        if ok((lo, hi)) {
+            self.range = (lo, hi);
+            self.changed = true;
         }
     }
 
@@ -166,6 +280,7 @@ impl PriceScale {
     pub fn set_mode(&mut self, mode: PriceScaleMode) -> Result<()> {
         if mode.is_relative() != self.mode.is_relative() {
             self.auto_scale = true;
+            self.smooth.fitted = false;
         }
         self.mode = mode;
         self.changed = true;
@@ -179,6 +294,9 @@ impl PriceScale {
 
     /// Turns auto-scaling on or off.
     pub fn set_auto_scale(&mut self, on: bool) {
+        if on && !self.auto_scale {
+            self.smooth.fitted = false;
+        }
         self.auto_scale = on;
         self.changed = true;
     }
@@ -285,7 +403,39 @@ impl PriceScale {
                 lo = lo.max(hi * 1e-9);
             }
         }
-        self.range = (lo, hi);
+        self.target = (lo, hi);
+        self.range = self.smoothed((lo, hi));
+        self.smooth.fitted = true;
+    }
+
+    /// The range shown for auto-scale target `to` in this frame.
+    fn smoothed(&mut self, to: (f64, f64)) -> (f64, f64) {
+        let from = self.smooth.from;
+        let a = self.smooth.step;
+        let valid = from.0.is_finite()
+            && from.1.is_finite()
+            && from.0 < from.1
+            && (self.mapping() == PriceMapping::Linear || from.0 > 0.0);
+        if a >= 1.0 || !valid {
+            return to;
+        }
+        let (f0, f1, g0, g1) = (self.f(from.0), self.f(from.1), self.f(to.0), self.f(to.1));
+        let (n0, n1) = (f0 + (g0 - f0) * a, f1 + (g1 - f1) * a);
+        // Half a physical pixel, in the scale's linear space.
+        let half_px = if self.smooth.px > 0.0 {
+            0.5 * (g1 - g0) / self.smooth.px
+        } else {
+            0.0
+        };
+        if (n0 - g0).abs() <= half_px && (n1 - g1).abs() <= half_px {
+            return to;
+        }
+        let r = (self.f_inv(n0), self.f_inv(n1));
+        if !(r.0.is_finite() && r.1.is_finite() && r.0 < r.1) {
+            return to;
+        }
+        self.smooth.settling = true;
+        r
     }
 
     /// Price at the vertical center of the current range.

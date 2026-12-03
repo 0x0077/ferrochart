@@ -1183,7 +1183,7 @@ impl Chart {
 
     /// Whether kinetic scrolling is running (the host keeps requesting frames).
     pub fn is_animating(&self) -> bool {
-        self.input.kinetic.is_some()
+        self.input.kinetic.is_some() || self.transition_active() || self.panes_settling()
     }
 
     /// Advances kinetic scrolling to `now_ms` (called by `build_frame`).
@@ -1246,6 +1246,17 @@ impl Chart {
             consumed: true,
             cursor,
         };
+        // Gestures and keys end a transition first.
+        if matches!(
+            event,
+            InputEvent::PointerDown { .. }
+                | InputEvent::Wheel { .. }
+                | InputEvent::Pinch { .. }
+                | InputEvent::Key { .. }
+                | InputEvent::DoubleClick { .. }
+        ) {
+            self.finish_transition();
+        }
         match event {
             InputEvent::PointerDown {
                 id,

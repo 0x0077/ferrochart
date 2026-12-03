@@ -87,6 +87,7 @@
     "Lines & columns": "Lines & columns",
     "Overlays & context": "Overlays & context",
     "App style": "App style",
+    "Transitions": "Transitions",
     "Price-driven": "Price-driven",
     "Activity-driven": "Activity-driven",
     "Derived series": "Derived series",
@@ -263,6 +264,18 @@
     "watchlist": {
       "title": "Watchlist",
       "about": "Thirty pairs with a 24-hour sparkline each and prices that refresh every 2 seconds. The sparklines are charts from one pool sharing a GPU device, so a page of many small charts stays within the browser's limit of WebGL contexts."
+    },
+    "period-switch": {
+      "title": "Period switch",
+      "about": "One market in six periods: on a click, `beginTransition` makes the candles merge into the longer period or split into the shorter one by time instead of jumping, uneven pairs such as 45m and 1h included. With price scale `smoothing`, the auto-scaled range eases along."
+    },
+    "type-switch": {
+      "title": "Chart type switch",
+      "about": "Candles, a line of the closes and Heikin-Ashi on the same bars. After `beginTransition`, removing one series and adding the next is a single motion: candle bodies fold into the line or reshape into averaged candles, while the volume pane stays put."
+    },
+    "symbol-switch": {
+      "title": "Symbol switch",
+      "about": "Three markets on one chart: `beginTransition({ kind: 'fade' })` before `setData` cross-fades the old candles and price scale into the new ones, since another symbol has no bars to morph from."
     },
     "renko": {
       "title": "Renko",

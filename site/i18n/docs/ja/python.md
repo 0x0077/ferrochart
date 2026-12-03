@@ -1,4 +1,4 @@
-<!-- source: 848988b7fd -->
+<!-- source: 62c7600319 -->
 # Python
 
 `ferrochart`パッケージは、Pythonからネイティブウィンドウ、Jupyter、またはPNGにチャートを描画します。描画にはGPU（Metal、Vulkan、DirectX 12）を使い、CPUへのフォールバックもあります。pandasやpolarsのDataFrame、またはNumPy配列のdictを受け取ります。
@@ -59,6 +59,8 @@ candles.set_markers([{"id": 101, "time": t, "position": "at_price", "price": 101
 candles.set_bar_flags([t], filled=[True], clipped=[False])
 candles.apply_options(filled_bar_color="#78909c")
 chart.apply_price_scale_options(mode="logarithmic")
+chart.apply_price_scale_options(smoothing=150)  # auto-scaling eases over ~150 ms
+chart.begin_transition()             # animate the next set_data (period, type or symbol switch)
 
 rsi = chart.add_indicator(candles, "rsi", n=14)
 boll = chart.add_indicator(candles, "boll", n=20, k=2)

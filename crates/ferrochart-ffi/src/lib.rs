@@ -43,7 +43,8 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr;
 
 use ferrochart_core::chart::{
-    ChartEvent, Marker, MarkerPosition, MarkerShape, SeriesData, SeriesOptions,
+    ChartEvent, Marker, MarkerPosition, MarkerShape, SeriesData, SeriesOptions, Transition,
+    TransitionKind,
 };
 use ferrochart_core::data::{
     BarUpdate, DrawingId, IndicatorId, OhlcColumns, PaneId, SeriesId, ValueColumns,
@@ -1788,6 +1789,110 @@ pub unsafe extern "C" fn ferrochart_set_price_scale_mode(
             .price_scale(p, ScaleSide::Right)
             .ok_or_else(|| Error::new(FERROCHART_ERR_UNKNOWN_ID, "unknown pane"))?;
         s.set_mode(m)?;
+        Ok(FERROCHART_OK)
+    })
+}
+
+// Transitions (r30) -------------------------------------------------------------------
+
+/// Transition kind: bars merge, split and move (switching periods or chart
+/// types).
+pub const FERROCHART_TRANSITION_MORPH: u32 = 0;
+/// Transition kind: the old picture fades out, the new one in (switching
+/// symbols).
+pub const FERROCHART_TRANSITION_FADE: u32 = 1;
+
+/// Price scale side: right.
+pub const FERROCHART_SCALE_RIGHT: u32 = 0;
+/// Price scale side: left (no pane has one yet: unknown id).
+pub const FERROCHART_SCALE_LEFT: u32 = 1;
+
+/// Begins a transition of `duration_ms` milliseconds (350 is the default
+/// of the other bindings; 0, negative or NaN: none). Data and series
+/// changes until the next rendered frame belong to it; `ferrochart_render`
+/// and `ferrochart_render_rgba` animate it by their `now_ms`. `kind` is
+/// `FERROCHART_TRANSITION_MORPH` or `FERROCHART_TRANSITION_FADE`.
+///
+/// # Safety
+///
+/// `chart` is a valid chart.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ferrochart_begin_transition(
+    chart: *mut FerroChart,
+    duration_ms: f32,
+    kind: u32,
+) -> i32 {
+    with_chart(chart, |c| {
+        let kind = match kind {
+            FERROCHART_TRANSITION_MORPH => TransitionKind::Morph,
+            FERROCHART_TRANSITION_FADE => TransitionKind::Fade,
+            _ => return Err(Error::invalid(format!("unknown transition kind {kind}"))),
+        };
+        c.chart.begin_transition(Transition { duration_ms, kind });
+        Ok(FERROCHART_OK)
+    })
+}
+
+/// Ends the transition at once, at its final picture (none running:
+/// nothing).
+///
+/// # Safety
+///
+/// `chart` is a valid chart.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ferrochart_finish_transition(chart: *mut FerroChart) -> i32 {
+    with_chart(chart, |c| {
+        c.chart.finish_transition();
+        Ok(FERROCHART_OK)
+    })
+}
+
+/// Linear progress of the transition, 0 to 1 before easing; −1 when none
+/// is begun or running.
+///
+/// # Safety
+///
+/// `chart` is a valid chart; `out` is valid for writes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ferrochart_transition_progress(
+    chart: *mut FerroChart,
+    out: *mut f32,
+) -> i32 {
+    with_chart(chart, |c| {
+        out_ptr(out, "out")?;
+        let p = c.chart.transition_progress().unwrap_or(-1.0);
+        // SAFETY: checked.
+        unsafe { write(out, p) };
+        Ok(FERROCHART_OK)
+    })
+}
+
+/// Smooths the automatic scaling of a price scale of `pane` with a time
+/// constant of `ms` milliseconds (0: off, the default). `side` is
+/// `FERROCHART_SCALE_RIGHT` or `FERROCHART_SCALE_LEFT`.
+///
+/// # Safety
+///
+/// `chart` is a valid chart.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ferrochart_set_price_smoothing(
+    chart: *mut FerroChart,
+    pane: u64,
+    side: u32,
+    ms: f32,
+) -> i32 {
+    with_chart(chart, |c| {
+        let side = match side {
+            FERROCHART_SCALE_RIGHT => ScaleSide::Right,
+            FERROCHART_SCALE_LEFT => ScaleSide::Left,
+            _ => return Err(Error::invalid(format!("unknown price scale side {side}"))),
+        };
+        let p = pane_id(&c.chart, pane)?;
+        let s = c
+            .chart
+            .price_scale(p, side)
+            .ok_or_else(|| Error::new(FERROCHART_ERR_UNKNOWN_ID, "the pane has no such scale"))?;
+        s.set_smoothing_ms(ms)?;
         Ok(FERROCHART_OK)
     })
 }

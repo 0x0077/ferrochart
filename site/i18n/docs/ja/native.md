@@ -1,4 +1,4 @@
-<!-- source: 824d4ea76a -->
+<!-- source: 2e4d84d19e -->
 # C、C++、C#
 
 `ferrochart-ffi`は、ヘッダー1つ（`ferrochart.h`）のCライブラリです。CとC++ からは直接、C#、Swift、Go、Qt、FlutterなどCを呼べる言語からも使えます。ライブラリは、あなたが所有するネイティブウィンドウ、またはRGBAバッファに描画します。
@@ -54,6 +54,8 @@ ferrochart_render_rgba(chart, now_ms, pixels, (size_t)w * 4, (size_t)w * h * 4);
 ```
 
 ウィンドウへの描画：ウィンドウのネイティブハンドルを`ferrochart_attach_window`に渡し（`HWND`と`HINSTANCE`を持つ`FERROCHART_PLATFORM_WIN32`、または`NSView*`を持つ`FERROCHART_PLATFORM_APPKIT`）、ウィンドウのリサイズ時に`ferrochart_resize`を呼び、`ferrochart_needs_redraw`が1を返すたびに`ferrochart_render`を呼びます。
+
+アニメーション（慣性スクロール、[トランジション](transitions.md#c)、価格スケールの[スムージング](price-scale.md#smoothing)）は、どちらの描画関数にも渡す`now_ms`によって進みます。`ferrochart_needs_redraw`が1を返す間は描画を続けてください。
 
 ## マーカー、画像、フォント
 

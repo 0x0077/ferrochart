@@ -1,4 +1,4 @@
-<!-- source: 9914dfe76f -->
+<!-- source: 50198d4aaa -->
 # 価格スケールとペイン
 
 チャートは、時間軸を共有するペインを縦に積み重ねたものです。各ペインは右側に独自の価格スケールを持ちます。この章では、ペインの作成とサイズ設定、ペインへのシリーズの配置、価格スケールのオプションを扱います。
@@ -81,7 +81,8 @@ chart.applyPriceScaleOptions({ margins: { top: 0.2, bottom: 0.1 } }, pane);
 
 const s = chart.priceScale();
 // { mode: 'logarithmic', autoScale: true, inverted: false,
-//   margins: { top: 0.1, bottom: 0.1 }, range: { low: 98.2, high: 112.7 } }
+//   margins: { top: 0.1, bottom: 0.1 }, range: { low: 98.2, high: 112.7 },
+//   smoothing: 0 }
 ```
 
 | オプション | 型 | デフォルト | 意味 |
@@ -91,10 +92,11 @@ const s = chart.priceScale();
 | `inverted` | `boolean` | `false` | 高い価格を下に描画する |
 | `margins` | `{ top, bottom }` | `{ top: 0.1, bottom: 0.1 }` | データの上下の空白。ペインの高さに対する割合 |
 | `range` | `{ low, high }` | データに追従 | 表示する価格の範囲（マージンを除く）。設定すると自動スケールがオフになります。 |
+| `smoothing` | `number` | `0` | 自動スケールが新しい範囲へなめらかに移るときの時定数（ms）。[スムージング](#smoothing)を参照 |
 
 `priceScale().range`は、自動スケール中も含め、常に現在表示されている範囲です。
 
-オプションは`mode`、`margins`、`inverted`、`range`、`autoScale`の順に適用されます。無効な値は例外を投げますが、この順序でそれより前のオプションはすでに適用されています。
+オプションは`mode`、`margins`、`inverted`、`range`、`autoScale`、`smoothing`の順に適用されます。無効な値は例外を投げ、スケールは元のままです。すべてのオプションが適用されるか、どれも適用されないかのどちらかです。
 
 ### モード
 
@@ -140,6 +142,25 @@ chart.applyPriceScaleOptions({ margins: { top: 0.3, bottom: 0.05 } });
 ```ts
 chart.applyPriceScaleOptions({ inverted: true });
 ```
+
+### スムージング
+
+デフォルトでは、表示中のデータが必要とした時点で、自動スケールの範囲は新しい高値と安値へすぐにジャンプします。`smoothing`を使うと、そこへなめらかに移ります。値はミリ秒単位の時定数です（デフォルトは0でオフ）。スムージングをオンにすると、リアルタイム更新で価格が端を超えたとき、パンやズームの最中、そして[トランジション](transitions.md)の後に、範囲がなめらかに動きます。
+
+```ts
+chart.applyPriceScaleOptions({ smoothing: 150 });
+console.log(chart.priceScale().smoothing); // 150
+```
+
+なめらかになるのは自動的な変化だけです。価格軸のドラッグ、ダブルクリックによるリセット、`autoScale`をオンにする操作では、範囲はすぐに変わります。`smoothing`は0以上の有限な数でなければならず、そうでない場合は例外を投げます。
+
+ほかの言語では次のとおりです。
+
+| 言語 | 呼び出し |
+|---|---|
+| Python | `chart.apply_price_scale_options(smoothing=150)` |
+| Rust | `chart.price_scale(pane, ScaleSide::Right)`の後に`.set_smoothing_ms(150.0)?` |
+| C | `ferrochart_set_price_smoothing(chart, FERROCHART_MAIN_PANE, FERROCHART_SCALE_RIGHT, 150.0f)` |
 
 ## 例：2つの銘柄の比較
 

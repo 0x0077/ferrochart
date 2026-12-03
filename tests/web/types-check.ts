@@ -285,3 +285,17 @@ export async function pools(canvas: HTMLCanvasElement) {
   console.log(r, pool.size, bitmap.width, blob.size);
   pool.destroy();
 }
+
+// r30 transitions.
+export async function transitions(canvas: HTMLCanvasElement): Promise<void> {
+  const chart = await FerroChart.create(canvas, { respectReducedMotion: false });
+  chart.beginTransition();
+  chart.beginTransition({ duration: 350, kind: 'fade' });
+  // @ts-expect-error: unknown kind
+  chart.beginTransition({ kind: 'slide' });
+  const p: number | null = chart.transitionProgress();
+  chart.finishTransition();
+  chart.applyPriceScaleOptions({ smoothing: 120 });
+  const ms: number = chart.priceScale().smoothing + (p ?? 0);
+  void ms;
+}

@@ -1,4 +1,4 @@
-<!-- source: ebac567ea9 -->
+<!-- source: d01c62107c -->
 # デスクトップ（Rust + winit）
 
 `ferrochart-winit`はウィンドウを開き、wgpuでレンダリングし、マウス、トラックパッド、キーボードの入力を処理します。渡すのは`Chart`と、必要に応じてコールバックです。

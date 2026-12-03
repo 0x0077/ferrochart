@@ -1,4 +1,4 @@
-<!-- source: 9914dfe76f -->
+<!-- source: 50198d4aaa -->
 # 가격 축과 패널
 
 차트는 시간 축을 공유하는 패널들을 쌓은 것입니다. 각 패널은 오른쪽에 자신의
@@ -99,7 +99,8 @@ chart.applyPriceScaleOptions({ margins: { top: 0.2, bottom: 0.1 } }, pane);
 
 const s = chart.priceScale();
 // { mode: 'logarithmic', autoScale: true, inverted: false,
-//   margins: { top: 0.1, bottom: 0.1 }, range: { low: 98.2, high: 112.7 } }
+//   margins: { top: 0.1, bottom: 0.1 }, range: { low: 98.2, high: 112.7 },
+//   smoothing: 0 }
 ```
 
 | 옵션 | 타입 | 기본값 | 의미 |
@@ -109,12 +110,13 @@ const s = chart.priceScale();
 | `inverted` | `boolean` | `false` | 높은 가격을 아래쪽에 그림 |
 | `margins` | `{ top, bottom }` | `{ top: 0.1, bottom: 0.1 }` | 데이터 위아래의 빈 공간, 패널 높이에 대한 비율 |
 | `range` | `{ low, high }` | 데이터를 따름 | 표시되는 가격 범위(여백 제외). 설정하면 자동 스케일이 꺼집니다. |
+| `smoothing` | `number` | `0` | 자동 스케일이 새 범위로 부드럽게 옮겨 갈 때의 시간 상수(ms), [스무딩](#smoothing) 참고 |
 
 `priceScale().range`는 자동 스케일 중에도 항상 현재 표시 중인 범위입니다.
 
-옵션은 `mode`, `margins`, `inverted`, `range`, `autoScale` 순서로 적용됩니다.
-유효하지 않은 값은 예외를 던지며, 이 순서에서 그보다 앞선 옵션은 이미 적용된
-상태입니다.
+옵션은 `mode`, `margins`, `inverted`, `range`, `autoScale`, `smoothing` 순서로
+적용됩니다. 유효하지 않은 값은 예외를 던지고 축은 그대로 유지됩니다. 모든 옵션이
+적용되거나, 하나도 적용되지 않습니다.
 
 ### 모드
 
@@ -175,6 +177,31 @@ chart.applyPriceScaleOptions({ margins: { top: 0.3, bottom: 0.05 } });
 ```ts
 chart.applyPriceScaleOptions({ inverted: true });
 ```
+
+### 스무딩
+
+기본적으로 자동 스케일 범위는 보이는 데이터가 필요로 하는 즉시 새 고가와 저가로
+건너뜁니다. `smoothing`을 쓰면 그곳까지 부드럽게 옮겨 갑니다. 값은 밀리초 단위의
+시간 상수입니다(기본값 0, 꺼짐). 스무딩을 켜면 실시간 업데이트로 가격이 가장자리를
+넘을 때, 이동하거나 확대·축소하는 동안, 그리고 [전환 애니메이션](transitions.md)
+뒤에 범위가 부드럽게 움직입니다.
+
+```ts
+chart.applyPriceScaleOptions({ smoothing: 150 });
+console.log(chart.priceScale().smoothing); // 150
+```
+
+자동으로 일어나는 변화만 부드럽게 처리됩니다. 가격 축을 드래그하거나, 더블클릭으로
+초기화하거나, `autoScale`을 켜면 범위가 즉시 바뀝니다. `smoothing`은 0 이상의 유한한
+수여야 하며, 그렇지 않으면 예외를 던집니다.
+
+다른 언어에서는 다음과 같습니다.
+
+| 언어 | 호출 |
+|---|---|
+| Python | `chart.apply_price_scale_options(smoothing=150)` |
+| Rust | `chart.price_scale(pane, ScaleSide::Right)` 다음 `.set_smoothing_ms(150.0)?` |
+| C | `ferrochart_set_price_smoothing(chart, FERROCHART_MAIN_PANE, FERROCHART_SCALE_RIGHT, 150.0f)` |
 
 ## 예제: 두 종목 비교
 

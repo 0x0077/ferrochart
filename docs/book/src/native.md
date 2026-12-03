@@ -67,6 +67,11 @@ Into a window: pass its native handle to `ferrochart_attach_window`
 the window is resized, and call `ferrochart_render` whenever
 `ferrochart_needs_redraw` returns 1.
 
+Animations (kinetic scrolling, [transitions](transitions.md#c), price scale
+[smoothing](price-scale.md#smoothing)) advance with the `now_ms` you pass to
+either render function; keep rendering while `ferrochart_needs_redraw`
+returns 1.
+
 ## Markers, images and fonts
 
 Markers can show an image clipped to their shape, or a short label such as

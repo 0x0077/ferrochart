@@ -1456,3 +1456,130 @@ fn bad_look_values_are_errors_and_change_nothing() {
     unsafe { ferrochart_appearance(ch.0, &mut back) };
     assert_eq!((back.price_axis, back.time_axis), (0, 1));
 }
+
+fn render_at(ch: &Chart, now_ms: f64) -> Vec<u8> {
+    let (mut w, mut h) = (0, 0);
+    assert_eq!(
+        unsafe { ferrochart_pixel_size(ch.0, &mut w, &mut h) },
+        FERROCHART_OK
+    );
+    let stride = w as usize * 4;
+    let mut buf = vec![0_u8; stride * h as usize];
+    let st = unsafe { ferrochart_render_rgba(ch.0, now_ms, buf.as_mut_ptr(), stride, buf.len()) };
+    assert_eq!(st, FERROCHART_OK, "{}", last_error());
+    buf
+}
+
+fn progress(ch: &Chart) -> f32 {
+    let mut p = 0.0_f32;
+    assert_eq!(
+        unsafe { ferrochart_transition_progress(ch.0, &mut p) },
+        FERROCHART_OK
+    );
+    p
+}
+
+#[test]
+#[allow(clippy::float_cmp)] // -1 and 0 are exact sentinel values
+fn transitions_and_price_smoothing() {
+    let ch = chart(FERROCHART_THEME_DARK, 320.0, 200.0, 1.0);
+    let (s, _) = candles(&ch, 120);
+    render_at(&ch, 0.0);
+    assert_eq!(progress(&ch), -1.0);
+    unsafe {
+        // Unknown kind and side, null pointers.
+        assert_eq!(
+            ferrochart_begin_transition(ch.0, 350.0, 7),
+            FERROCHART_ERR_INVALID_ARGUMENT
+        );
+        assert!(last_error().contains("transition kind"));
+        assert_eq!(progress(&ch), -1.0);
+        assert_eq!(
+            ferrochart_begin_transition(ptr::null_mut(), 350.0, 0),
+            FERROCHART_ERR_NULL
+        );
+        assert_eq!(
+            ferrochart_transition_progress(ch.0, ptr::null_mut()),
+            FERROCHART_ERR_NULL
+        );
+        assert_eq!(
+            ferrochart_set_price_smoothing(ch.0, FERROCHART_MAIN_PANE, 9, 100.0),
+            FERROCHART_ERR_INVALID_ARGUMENT
+        );
+        assert_eq!(
+            ferrochart_set_price_smoothing(
+                ch.0,
+                FERROCHART_MAIN_PANE,
+                FERROCHART_SCALE_LEFT,
+                100.0
+            ),
+            FERROCHART_ERR_UNKNOWN_ID
+        );
+        assert_eq!(
+            ferrochart_set_price_smoothing(ch.0, 12345, FERROCHART_SCALE_RIGHT, 100.0),
+            FERROCHART_ERR_UNKNOWN_ID
+        );
+        assert_eq!(
+            ferrochart_set_price_smoothing(
+                ch.0,
+                FERROCHART_MAIN_PANE,
+                FERROCHART_SCALE_RIGHT,
+                -1.0
+            ),
+            FERROCHART_ERR_INVALID_ARGUMENT
+        );
+        assert_eq!(
+            ferrochart_set_price_smoothing(
+                ch.0,
+                FERROCHART_MAIN_PANE,
+                FERROCHART_SCALE_RIGHT,
+                120.0
+            ),
+            FERROCHART_OK,
+            "{}",
+            last_error()
+        );
+
+        // A morph to fewer bars runs with the render clock and ends.
+        assert_eq!(
+            ferrochart_begin_transition(ch.0, 350.0, FERROCHART_TRANSITION_MORPH),
+            FERROCHART_OK
+        );
+        assert_eq!(progress(&ch), 0.0);
+    }
+    let [o, h, l, cl, v] = bars(30);
+    let time: Vec<i64> = (0..30_i64).map(|i| i * 4 * HOUR).collect();
+    let st = unsafe {
+        ferrochart_set_data_ohlc(
+            ch.0,
+            s,
+            time.as_ptr(),
+            o.as_ptr(),
+            h.as_ptr(),
+            l.as_ptr(),
+            cl.as_ptr(),
+            v.as_ptr(),
+            30,
+        )
+    };
+    assert_eq!(st, FERROCHART_OK, "{}", last_error());
+    let start = render_at(&ch, 1000.0);
+    let mid = render_at(&ch, 1175.0);
+    let p = progress(&ch);
+    assert!(p > 0.0 && p < 1.0, "progress {p}");
+    assert_ne!(start, mid);
+    render_at(&ch, 1400.0);
+    assert_eq!(progress(&ch), -1.0);
+
+    // A fade ended at once.
+    unsafe {
+        assert_eq!(
+            ferrochart_begin_transition(ch.0, 350.0, FERROCHART_TRANSITION_FADE),
+            FERROCHART_OK
+        );
+        assert_eq!(ferrochart_finish_transition(ch.0), FERROCHART_OK);
+        assert_eq!(ferrochart_finish_transition(ch.0), FERROCHART_OK);
+    }
+    assert_eq!(progress(&ch), -1.0);
+    render_at(&ch, 2000.0);
+}

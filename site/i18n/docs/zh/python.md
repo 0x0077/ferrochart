@@ -1,4 +1,4 @@
-<!-- source: 848988b7fd -->
+<!-- source: 62c7600319 -->
 # Python
 
 `ferrochart` 包可以在 Python 中绘制图表，输出到原生窗口、Jupyter 或 PNG，使用 GPU（Metal、Vulkan、DirectX 12）渲染，并提供 CPU 回退。它接受 pandas 或 polars DataFrame，或由 NumPy 数组组成的 dict。
@@ -58,6 +58,8 @@ candles.set_markers([{"id": 101, "time": t, "position": "at_price", "price": 101
 candles.set_bar_flags([t], filled=[True], clipped=[False])
 candles.apply_options(filled_bar_color="#78909c")
 chart.apply_price_scale_options(mode="logarithmic")
+chart.apply_price_scale_options(smoothing=150)  # auto-scaling eases over ~150 ms
+chart.begin_transition()             # animate the next set_data (period, type or symbol switch)
 
 rsi = chart.add_indicator(candles, "rsi", n=14)
 boll = chart.add_indicator(candles, "boll", n=20, k=2)

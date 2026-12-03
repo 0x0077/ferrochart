@@ -7,7 +7,9 @@
 
 use std::sync::Arc;
 
-use ferrochart_core::chart::{ChartEvent, PriceLineOptions, SeriesData, SeriesOptions};
+use ferrochart_core::chart::{
+    ChartEvent, PriceLineOptions, SeriesData, SeriesOptions, Transition, TransitionKind,
+};
 use ferrochart_core::data::{
     BarUpdate, IndicatorId, OhlcColumns, PaneId, PriceLineId, SeriesId, ValueColumns,
 };
@@ -349,7 +351,7 @@ impl Chart {
     /// Options of the right price scale of `pane` (default: main pane).
     #[pyo3(signature = (pane = None))]
     fn price_scale<'py>(&self, py: Python<'py>, pane: Option<u32>) -> PyResult<Bound<'py, PyDict>> {
-        let (mode, auto, inverted, margins, range) = self
+        let (mode, auto, inverted, margins, range, smoothing) = self
             .with(|c| {
                 let pane = pane_of(c, pane);
                 let s = c.price_scale(pane, ScaleSide::Right)?;
@@ -359,6 +361,7 @@ impl Chart {
                     s.inverted(),
                     s.margins(),
                     s.range(),
+                    s.smoothing_ms(),
                 ))
             })
             .ok_or_else(|| err("unknown pane"))?;
@@ -368,12 +371,14 @@ impl Chart {
         d.set_item("inverted", inverted)?;
         d.set_item("margins", (f64::from(margins.0), f64::from(margins.1)))?;
         d.set_item("range", range)?;
+        d.set_item("smoothing", f64::from(smoothing))?;
         Ok(d)
     }
 
     /// Changes the right price scale of `pane`: `mode` ('normal',
     /// 'logarithmic', 'percentage', `'indexed_to_100'`), `auto_scale`,
-    /// `inverted`, `margins` (top, bottom fractions), `range` (low, high).
+    /// `inverted`, `margins` (top, bottom fractions), `range` (low, high),
+    /// `smoothing` (ms of auto-scale smoothing, 0 = off).
     #[pyo3(signature = (options, pane = None))]
     fn apply_price_scale_options(
         &self,
@@ -382,7 +387,14 @@ impl Chart {
     ) -> PyResult<()> {
         opts::check_keys(
             options,
-            &["mode", "auto_scale", "inverted", "margins", "range"],
+            &[
+                "mode",
+                "auto_scale",
+                "inverted",
+                "margins",
+                "range",
+                "smoothing",
+            ],
             "price scale option",
         )?;
         let mode = opts::opt_str(options, "mode")?
@@ -408,6 +420,13 @@ impl Chart {
         };
         let margins = pair("margins")?;
         let range = pair("range")?;
+        // Checked here so that the scale is not half changed on an error.
+        let smoothing = match opts::opt_f64(options, "smoothing")? {
+            Some(v) if !(v.is_finite() && v >= 0.0 && v <= f64::from(f32::MAX)) => {
+                return Err(err("'smoothing' must be a finite number of ms >= 0"));
+            }
+            v => v,
+        };
         self.with(|c| -> PyResult<()> {
             let pane = pane_of(c, pane);
             let s = c
@@ -428,8 +447,44 @@ impl Chart {
             if let Some(a) = auto {
                 s.set_auto_scale(a);
             }
+            if let Some(ms) = smoothing {
+                s.set_smoothing_ms(ms as f32).map_err(err)?;
+            }
             Ok(())
         })
+    }
+
+    /// Animates the next data replacement: call it, then `set_data`.
+    /// `kind` is 'morph' (bars merge and split by time: switching periods or
+    /// chart types) or 'fade' (switching symbols). `duration` in ms; 0 or
+    /// less switches at once.
+    #[pyo3(signature = (duration = 350.0, kind = "morph"))]
+    fn begin_transition(&self, duration: f64, kind: &str) -> PyResult<()> {
+        let kind = match kind {
+            "morph" => TransitionKind::Morph,
+            "fade" => TransitionKind::Fade,
+            _ => {
+                return Err(err(format!(
+                    "unknown transition kind '{kind}' (expected morph or fade)"
+                )));
+            }
+        };
+        let t = Transition {
+            duration_ms: duration as f32,
+            kind,
+        };
+        self.with(|c| c.begin_transition(t));
+        Ok(())
+    }
+
+    /// Ends the running transition at once, at its final picture.
+    fn finish_transition(&self) {
+        self.with(CoreChart::finish_transition);
+    }
+
+    /// Linear progress of the transition (0 to 1), `None` when there is none.
+    fn transition_progress(&self) -> Option<f64> {
+        self.with(|c| c.transition_progress().map(f64::from))
     }
 
     fn fit_content(&self) {
@@ -557,7 +612,8 @@ impl Chart {
 
     /// Renders an image of `width` × `height` CSS px (default: the chart's
     /// size) at `scale` device pixels per CSS px. Returns `(png, backend)`.
-    /// The chart keeps its size.
+    /// The chart keeps its size. A running transition ends first: an image
+    /// has no clock, so it shows the new picture.
     #[pyo3(signature = (width = None, height = None, scale = 1.0, backend = "auto"))]
     fn render_png<'py>(
         &self,
@@ -567,6 +623,7 @@ impl Chart {
         scale: f64,
         backend: &str,
     ) -> PyResult<(Bound<'py, PyBytes>, &'static str)> {
+        self.with(CoreChart::finish_transition);
         self.shared.render_png(py, width, height, scale, backend)
     }
 }

@@ -18,10 +18,11 @@ use ferrochart_core::interaction::{InputEvent, Modifiers, PointerKind};
 use ferrochart_core::pane::PaneOptions;
 use ferrochart_core::render::Renderer;
 use ferrochart_core::testing::{
-    at_price_markers_scene, band_scene, bar_flags_scene, cjk_text_scene, clustered_markers_scene,
-    compact_positions_scene, drawings_scene, drawings2_scene, image_markers_scene,
-    merged_axis_scene, percentage_scene, points_scene, positions_scene, quote_card_scene,
-    random_walk, series_kinds_scene, synced_scene, transform_scene,
+    TransitionCase, at_price_markers_scene, band_scene, bar_flags_scene, cjk_text_scene,
+    clustered_markers_scene, compact_positions_scene, drawings_scene, drawings2_scene,
+    image_markers_scene, merged_axis_scene, percentage_scene, points_scene, positions_scene,
+    quote_card_scene, random_walk, series_kinds_scene, synced_scene, transform_scene,
+    transition_scene,
 };
 use ferrochart_core::theme::Theme;
 use ferrochart_core::{Chart, ChartOptions};
@@ -452,7 +453,11 @@ fn golden_path(name: &str) -> PathBuf {
 }
 
 fn check(name: &str, theme: Theme, density: Density) {
-    let actual = render(theme, density);
+    compare(name, &render(theme, density));
+}
+
+/// Compares `actual` with the golden `name` (or writes it).
+fn compare(name: &str, actual: &Pixmap) {
     let path = golden_path(name);
     if std::env::var_os("FERROCHART_UPDATE_GOLDEN").is_some() {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -965,4 +970,64 @@ fn golden_dark_crosshair_dot_area() {
         Theme::dark(),
         Density::CrosshairDot(1),
     );
+}
+
+/// A frame of `case` at progress `p` (r30): shared scene, light theme.
+fn render_transition(case: TransitionCase, p: f64) -> Pixmap {
+    let mut chart = Chart::new(ChartOptions {
+        theme: Theme::light(),
+        ..ChartOptions::default()
+    });
+    chart.resize(SizeCss { w: W, h: H }, 1.0);
+    let mut renderer = CpuRenderer::with_text_engine(text_engine());
+    let t0 = transition_scene(&mut chart, START, case, &renderer.measurer()).unwrap();
+    chart.build_frame(t0 + p * 350.0, &renderer.measurer());
+    assert!(chart.is_animating(), "{case:?} at {p}");
+    renderer.render(chart.frame(), &chart.data_view()).unwrap();
+    renderer.pixmap().unwrap().clone()
+}
+
+/// Golden frames of a transition at 25, 50 and 75 % of its time.
+fn check_transition(name: &str, case: TransitionCase) {
+    for (p, tag) in [(0.25, 25), (0.5, 50), (0.75, 75)] {
+        compare(
+            &format!("light_transition_{name}_{tag}"),
+            &render_transition(case, p),
+        );
+    }
+}
+
+#[test]
+fn golden_transition_1m_to_5m() {
+    check_transition("1m_5m", TransitionCase::OneToFive);
+}
+
+#[test]
+fn golden_transition_5m_to_1m() {
+    check_transition("5m_1m", TransitionCase::FiveToOne);
+}
+
+#[test]
+fn golden_transition_45m_to_1h() {
+    check_transition("45m_1h", TransitionCase::FortyFiveToHour);
+}
+
+#[test]
+fn golden_transition_1h_to_renko() {
+    check_transition("1h_renko", TransitionCase::HourToRenko);
+}
+
+#[test]
+fn golden_transition_daily_to_weekly() {
+    check_transition("1d_1w", TransitionCase::DailyToWeekly);
+}
+
+#[test]
+fn golden_transition_candles_to_line() {
+    check_transition("candles_line", TransitionCase::CandlesToLine);
+}
+
+#[test]
+fn golden_transition_fade() {
+    check_transition("fade", TransitionCase::Fade);
 }

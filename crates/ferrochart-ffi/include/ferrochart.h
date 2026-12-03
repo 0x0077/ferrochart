@@ -101,6 +101,20 @@
 // Bar flag: the caller clipped an outlier wick; a tick marks each end (r22).
 #define FERROCHART_BAR_CLIPPED 2
 
+// Transition kind: bars merge, split and move (switching periods or chart
+// types).
+#define FERROCHART_TRANSITION_MORPH 0
+
+// Transition kind: the old picture fades out, the new one in (switching
+// symbols).
+#define FERROCHART_TRANSITION_FADE 1
+
+// Price scale side: right.
+#define FERROCHART_SCALE_RIGHT 0
+
+// Price scale side: left (no pane has one yet: unknown id).
+#define FERROCHART_SCALE_LEFT 1
+
 // Input: pointer pressed.
 #define FERROCHART_INPUT_POINTER_DOWN 1
 
@@ -999,6 +1013,45 @@ int32_t ferrochart_set_crosshair_mode(struct FerroChart *chart, const char *mode
 //
 // `chart` is a valid chart; `mode` is a string.
 int32_t ferrochart_set_price_scale_mode(struct FerroChart *chart, uint64_t pane, const char *mode);
+
+// Begins a transition of `duration_ms` milliseconds (350 is the default
+// of the other bindings; 0, negative or NaN: none). Data and series
+// changes until the next rendered frame belong to it; `ferrochart_render`
+// and `ferrochart_render_rgba` animate it by their `now_ms`. `kind` is
+// `FERROCHART_TRANSITION_MORPH` or `FERROCHART_TRANSITION_FADE`.
+//
+// # Safety
+//
+// `chart` is a valid chart.
+int32_t ferrochart_begin_transition(struct FerroChart *chart, float duration_ms, uint32_t kind);
+
+// Ends the transition at once, at its final picture (none running:
+// nothing).
+//
+// # Safety
+//
+// `chart` is a valid chart.
+int32_t ferrochart_finish_transition(struct FerroChart *chart);
+
+// Linear progress of the transition, 0 to 1 before easing; −1 when none
+// is begun or running.
+//
+// # Safety
+//
+// `chart` is a valid chart; `out` is valid for writes.
+int32_t ferrochart_transition_progress(struct FerroChart *chart, float *out);
+
+// Smooths the automatic scaling of a price scale of `pane` with a time
+// constant of `ms` milliseconds (0: off, the default). `side` is
+// `FERROCHART_SCALE_RIGHT` or `FERROCHART_SCALE_LEFT`.
+//
+// # Safety
+//
+// `chart` is a valid chart.
+int32_t ferrochart_set_price_smoothing(struct FerroChart *chart,
+                                       uint64_t pane,
+                                       uint32_t side,
+                                       float ms);
 
 // Frees a string returned by this library (null: nothing).
 //

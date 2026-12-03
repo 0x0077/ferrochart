@@ -8,9 +8,23 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 More trading tools (M6.7), in `@ferrochart/core/trading` and
-`@ferrochart/core/trading-trigger`.
+`@ferrochart/core/trading-trigger`, and transitions when switching periods,
+chart types and symbols (M6.8).
 
 ### Added
+
+- **Transitions.** `beginTransition({ duration, kind })` before replacing the
+  data: switching periods merges or splits the bars by time (any two
+  periods, even ones that don't divide evenly), switching candles and a line
+  or Heikin-Ashi morphs one into the other, and `kind: 'fade'` cross-fades a
+  symbol switch. 350 ms ease-in-out by default; gestures end it, a new
+  switch starts from the current picture. `finishTransition`,
+  `transitionProgress`; reduced motion switches at once unless
+  `respectReducedMotion: false`. Python `begin_transition`, C
+  `ferrochart_begin_transition`; Rust `Chart::begin_transition`.
+- **Price scale smoothing.** The `smoothing` price scale option (ms, default
+  0) eases auto-scaling toward a new range instead of jumping. C
+  `ferrochart_set_price_smoothing`; Rust `PriceScale::set_smoothing_ms`.
 
 - **Order button.** `createOrderButton`: a "+" beside the price axis and a
   right click on the plot open a menu of limit and stop orders at that price.

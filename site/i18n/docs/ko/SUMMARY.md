@@ -1,4 +1,4 @@
-<!-- source: 64c3228c9e -->
+<!-- source: 1b7cd0c9a8 -->
 # Summary
 
 [소개](introduction.md)
@@ -16,6 +16,7 @@
 
 - [시리즈 유형](series.md)
 - [데이터와 실시간 업데이트](data.md)
+- [전환 애니메이션](transitions.md)
 - [가격 축과 패널](price-scale.md)
 - [시간 축과 뷰포트](time-scale.md)
 - [크로스헤어와 이벤트](crosshair-events.md)

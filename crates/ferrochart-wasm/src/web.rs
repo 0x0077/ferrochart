@@ -11,7 +11,7 @@ use std::rc::{Rc, Weak};
 
 use ferrochart_core::chart::{
     ChartDataView, ChartEvent, ClickTarget, CrosshairPoint, PriceLineDragPhase, SeriesData,
-    WarningKind,
+    Transition, TransitionKind, WarningKind,
 };
 use ferrochart_core::data::{BarUpdate, OhlcColumns, SeriesId, ValueColumns};
 use ferrochart_core::frame::{Frame, Invalidation, Reveal, SeriesKind};
@@ -56,6 +56,9 @@ pub(crate) struct ChartScene {
     /// The marker objects the page passed to `setMarkers`, in the chart's
     /// (time) order: events hand them back as `marker` (r22).
     pub(crate) marker_objects: HashMap<SeriesId, Array>,
+    /// `respectReducedMotion` (r30): transitions take no time while the
+    /// system asks for reduced motion.
+    pub(crate) respect_reduced_motion: bool,
 }
 
 impl Drop for ChartScene {
@@ -285,6 +288,19 @@ export interface ChartCreateOptions extends ChartLookOptions {
    *  the long press stay with the chart (charts inside articles). Change it
    *  with `setTouchScroll`. */
   touchScroll?: 'chart' | 'page';
+  /** While the system asks for reduced motion (`prefers-reduced-motion:
+   *  reduce`), `beginTransition` switches at once. Default true. */
+  respectReducedMotion?: boolean;
+}
+
+/** Options of `beginTransition`. */
+export interface TransitionOptions {
+  /** Length of the transition, ms. Default 350; 0 switches at once. */
+  duration?: number;
+  /** `'morph'` (default): bars merge, split and move by time, for periods
+   *  and chart types. `'fade'`: the old picture fades into the new one, for
+   *  symbols. */
+  kind?: 'morph' | 'fade';
 }
 
 /** Options of `playIntro`. */
@@ -752,6 +768,8 @@ impl FerroChart {
             Some(_) => return Err(js_err("'maxBarSpacing' must be a number >= 1")),
         };
         let look = crate::look::Look::default().applied(&options)?;
+        let respect_reduced_motion =
+            crate::js::opt_bool(&options, "respectReducedMotion")?.unwrap_or(true);
         let mut surface = host::open_in(&canvas, &options, pool).await?;
         // Native order flow series the device supports (the heatmap's
         // compute path on WebGPU); otherwise their portable paths draw.
@@ -773,6 +791,7 @@ impl FerroChart {
             icon_key: crate::icons::new_key(),
             icon_series: HashSet::new(),
             marker_objects: HashMap::new(),
+            respect_reduced_motion,
         };
         let shared = Host::start(surface, &canvas, scene)?;
         shared.set_touch(host::TouchPolicy {
@@ -981,6 +1000,63 @@ impl FerroChart {
     #[wasm_bindgen(js_name = finishIntro)]
     pub fn finish_intro(&self) {
         crate::intro::finish(&self.shared);
+    }
+
+    /// Starts a transition (r30): the data replaced until the next frame
+    /// (`setData`, `addSeries`, `remove`, `addIndicator`) is reached through
+    /// a continuous motion from the current picture, instead of at once.
+    /// Call it right before switching periods, chart types (`'morph'`) or
+    /// symbols (`'fade'`). A press, wheel, pinch or key ends it; calling it
+    /// again during one starts from the picture of that moment. While the
+    /// system asks for reduced motion it switches at once (see
+    /// `respectReducedMotion`).
+    ///
+    /// @param {TransitionOptions} [options]
+    #[wasm_bindgen(js_name = beginTransition)]
+    pub fn begin_transition(
+        &self,
+        #[wasm_bindgen(unchecked_optional_param_type = "TransitionOptions")] options: Option<
+            JsValue,
+        >,
+    ) -> Result<(), JsError> {
+        let options = options.unwrap_or(JsValue::UNDEFINED);
+        let mut t = Transition::default();
+        if let Some(d) = crate::js::opt_f64(&options, "duration")? {
+            if !(d.is_finite() && d >= 0.0) {
+                return Err(js_err("'duration' must be a finite number of ms >= 0"));
+            }
+            t.duration_ms = d as f32;
+        }
+        t.kind = match crate::js::opt_string(&options, "kind")?.as_deref() {
+            None | Some("morph") => TransitionKind::Morph,
+            Some("fade") => TransitionKind::Fade,
+            Some(k) => {
+                return Err(js_err(format!(
+                    "unknown kind '{k}' (use 'morph' or 'fade')"
+                )));
+            }
+        };
+        let respect = self.shared.with_scene(|s| s.respect_reduced_motion)?;
+        if respect && prefers_reduced_motion() {
+            t.duration_ms = 0.0;
+        }
+        self.with_chart(|c| c.begin_transition(t))
+    }
+
+    /// Ends the transition now, showing the new picture.
+    #[wasm_bindgen(js_name = finishTransition)]
+    pub fn finish_transition(&self) -> Result<(), JsError> {
+        self.with_chart(Chart::finish_transition)
+    }
+
+    /// Progress of the running transition, 0 to 1 in time (before easing);
+    /// `null` when none runs.
+    #[wasm_bindgen(js_name = transitionProgress, unchecked_return_type = "number | null")]
+    pub fn transition_progress(&self) -> Result<JsValue, JsError> {
+        self.with_chart(|c| {
+            c.transition_progress()
+                .map_or(JsValue::NULL, |p| JsValue::from(f64::from(p)))
+        })
     }
 
     /// Shows or removes the attribution logo (see `attributionLogo`).
@@ -1325,4 +1401,15 @@ pub fn random_walk(
         set(&o, "volume", &Float64Array::from(&v[..]).into());
     }
     Ok(o.into())
+}
+
+/// Whether the system asks for reduced motion.
+fn prefers_reduced_motion() -> bool {
+    web_sys::window()
+        .and_then(|w| {
+            w.match_media("(prefers-reduced-motion: reduce)")
+                .ok()
+                .flatten()
+        })
+        .is_some_and(|mq| mq.matches())
 }

@@ -181,7 +181,8 @@
     "Data quality": "資料品質",
     "Context": "背景資訊",
     "Market quality": "市場品質",
-    "App style": "App 風格"
+    "App style": "App 風格",
+    "Transitions": "過渡動畫"
   },
   "demos": {
     "candles": {
@@ -1748,6 +1749,21 @@
       "title": "自選清單",
       "about": "30 個幣對，每列一個 24 小時迷你圖，價格每 2 秒更新。迷你圖是同一個池中的圖表，共用一個 GPU 裝置，因此一個頁面放很多小圖也不會超出瀏覽器的 WebGL 情境數量上限。",
       "src": "c7785fb1b7"
+    },
+    "period-switch": {
+      "title": "切換週期",
+      "about": "同一個市場的六個週期：點擊後，`beginTransition` 讓 K 線依時間合併成更長的週期或拆分成更短的週期，而不是直接跳變，45m 與 1h 這類不整除的組合也一樣。搭配價格軸的 `smoothing`，自動縮放的範圍也隨之平滑過渡。",
+      "src": "6f82f25044"
+    },
+    "type-switch": {
+      "title": "切換圖表類型",
+      "about": "同一組 K 線的蠟燭圖、收盤價折線與 Heikin-Ashi。呼叫 `beginTransition` 之後，移除一個序列再加入下一個是一次連貫的動畫：蠟燭實體收攏成折線，或變形為平均 K 線，成交量窗格保持不動。",
+      "src": "3295ad0832"
+    },
+    "symbol-switch": {
+      "title": "切換商品",
+      "about": "一張圖表上的三個市場：在 `setData` 之前呼叫 `beginTransition({ kind: 'fade' })`，舊的 K 線與價格軸會淡出、新的淡入，因為另一個商品沒有可以變形的來源 K 線。",
+      "src": "7eaf8f88ca"
     },
     "chart-trading": {
       "title": "圖表交易",

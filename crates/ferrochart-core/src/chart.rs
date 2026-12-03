@@ -43,6 +43,9 @@ use crate::time_scale::{
 };
 use crate::transform::store::{TransformStore, input_columns};
 
+mod transition;
+pub use transition::{Transition, TransitionKind};
+
 /// Options of a new chart.
 ///
 /// # Examples
@@ -1154,6 +1157,10 @@ pub struct Chart {
     icons: crate::icon::IconStore,
     /// Gradual display of the data; `None`: everything.
     reveal: Option<Reveal>,
+    /// The transition when data is replaced.
+    transition: transition::TransitionState,
+    /// `now_ms` of the last frame (price scale smoothing).
+    last_frame_ms: Option<f64>,
 }
 
 /// The ASCII and subscript advances and line height of the last frame's
@@ -1333,6 +1340,8 @@ impl Chart {
             last_marker_hover: None,
             icons: crate::icon::IconStore::default(),
             reveal: None,
+            transition: transition::TransitionState::default(),
+            last_frame_ms: None,
             native_kinds: Vec::new(),
         }
     }
@@ -3419,7 +3428,10 @@ impl Chart {
         if self.time_scale.changed
             || self.drawings.dirty
             || self.input.kinetic.is_some()
-            || self.panes.iter().any(|p| p.price_scale.changed)
+            || self.transition.is_active()
+            || self.panes.iter().any(|p| {
+                p.price_scale.changed || p.price_scale.settling() || p.volume_scale.settling()
+            })
         {
             inv = inv.max(Invalidation::Light);
         }
@@ -3660,6 +3672,14 @@ impl Chart {
     /// renderer; only the revisions of layers whose content changed are bumped:
     /// `Cursor` bumps only the overlay.
     pub fn build_frame(&mut self, now_ms: f64, text: &dyn TextMeasurer) {
+        self.step_transition(now_ms);
+        let dt = self.last_frame_ms.map_or(0.0, |t| (now_ms - t).max(0.0));
+        self.last_frame_ms = Some(now_ms);
+        for pane in &mut self.panes {
+            let h = f64::from(pane.plot.h);
+            pane.price_scale.begin_frame(dt, h);
+            pane.volume_scale.begin_frame(dt, h);
+        }
         self.step_kinetic(now_ms);
         self.step_long_press(now_ms);
         self.pull_sync();
@@ -3728,7 +3748,7 @@ impl Chart {
             let plot_w = (w - self.axis_width - pad_l - pad_r).max(0.0);
             self.time_scale.set_width(f64::from(plot_w));
             stack(&mut self.panes, pad_l, panes_top, panes_h, plot_w);
-            self.autoscale();
+            self.autoscale_for_frame();
             let mut widest: f32 = 0.0;
             for i in 0..self.panes.len() {
                 let has_content = self.pane_has_content(i);
@@ -3762,6 +3782,7 @@ impl Chart {
         let plot_w = (w - self.axis_width - pad_l - pad_r).max(0.0);
         self.time_scale.set_width(f64::from(plot_w));
         self.time_scale.settle();
+        self.apply_transition_camera();
         stack(&mut self.panes, pad_l, panes_top, panes_h, plot_w);
         let axis_x = (w - self.axis_width).max(0.0);
         self.layout = Layout {
@@ -4488,7 +4509,7 @@ impl Chart {
         let hovered = self
             .input
             .pointer
-            .filter(|_| self.crosshair_shown() && !self.revealing())
+            .filter(|_| self.crosshair_shown() && !self.revealing() && !self.transition.is_active())
             .and_then(|p| Some((p, self.pane_at(p)?)));
         let local = hovered.and_then(|(p, i)| {
             let pane = self.panes.get(i)?;
@@ -4859,11 +4880,16 @@ impl Chart {
                     match e.kind {
                         SeriesKind::Custom => self.emit_custom(i, k, text),
                         SeriesKind::Kagi | SeriesKind::PointFigure => self.emit_figure(i, k),
-                        _ => self.emit_one(i, k, has_price),
+                        _ => {
+                            if !self.emit_morph(i, k) {
+                                self.emit_one(i, k, has_price);
+                            }
+                        }
                     }
                 }
             }
         }
+        self.emit_orphans(i);
         self.frame.push_cmd(LayerId::Main, DrawCmd::PopClip);
     }
 

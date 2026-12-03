@@ -181,7 +181,8 @@
     "Data quality": "数据质量",
     "Context": "背景",
     "Market quality": "市场质量",
-    "App style": "App 风格"
+    "App style": "App 风格",
+    "Transitions": "过渡动画"
   },
   "demos": {
     "candles": {
@@ -1748,6 +1749,21 @@
       "title": "自选列表",
       "about": "30 个币对，每行一个 24 小时迷你图，价格每 2 秒刷新。迷你图是同一个池里的图表，共用一个 GPU 设备，因此一个页面放很多小图也不会超出浏览器的 WebGL 上下文数量上限。",
       "src": "c7785fb1b7"
+    },
+    "period-switch": {
+      "title": "切换周期",
+      "about": "同一个市场的六个周期：点击后，`beginTransition` 让 K 线按时间合并成更长的周期或拆分成更短的周期，而不是直接跳变，45m 与 1h 这样不整除的组合也一样。配合价格轴的 `smoothing`，自动缩放的范围也随之平滑过渡。",
+      "src": "6f82f25044"
+    },
+    "type-switch": {
+      "title": "切换图表类型",
+      "about": "同一组 K 线的蜡烛图、收盘价折线和 Heikin-Ashi。调用 `beginTransition` 之后，移除一个系列再添加下一个是一次连贯的动画：蜡烛实体收拢成折线，或变形为平均 K 线，成交量窗格保持不动。",
+      "src": "3295ad0832"
+    },
+    "symbol-switch": {
+      "title": "切换品种",
+      "about": "一个图表上的三个市场：在 `setData` 之前调用 `beginTransition({ kind: 'fade' })`，旧的 K 线和价格轴会淡出、新的淡入，因为另一个品种没有可以变形的来源 K 线。",
+      "src": "7eaf8f88ca"
     },
     "chart-trading": {
       "title": "图表交易",

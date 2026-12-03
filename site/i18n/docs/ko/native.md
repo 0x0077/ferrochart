@@ -1,4 +1,4 @@
-<!-- source: 824d4ea76a -->
+<!-- source: 2e4d84d19e -->
 # C, C++, C#
 
 `ferrochart-ffi`는 헤더 하나(`ferrochart.h`)로 된 C 라이브러리입니다. C와
@@ -67,6 +67,11 @@ ferrochart_render_rgba(chart, now_ms, pixels, (size_t)w * 4, (size_t)w * h * 4);
 `FERROCHART_PLATFORM_APPKIT`과 `NSView*`), 창 크기가 바뀌면 `ferrochart_resize`를
 호출하고, `ferrochart_needs_redraw`가 1을 반환할 때마다 `ferrochart_render`를
 호출하세요.
+
+애니메이션(관성 스크롤, [전환 애니메이션](transitions.md#c), 가격 축
+[스무딩](price-scale.md#smoothing))은 두 렌더링 함수 중 어느 쪽에든 전달하는
+`now_ms`에 따라 진행됩니다. `ferrochart_needs_redraw`가 1을 반환하는 동안 계속
+렌더링하세요.
 
 ## 마커, 이미지, 폰트
 

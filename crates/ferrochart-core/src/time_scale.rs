@@ -639,6 +639,34 @@ impl TimeScale {
             - (self.width - f64::from(x.0)) / self.bar_spacing
     }
 
+    /// Plot width (physical pixels).
+    pub(crate) fn width(&self) -> f64 {
+        self.width
+    }
+
+    /// Logical index of the last bar.
+    pub(crate) fn last(&self) -> i64 {
+        self.last
+    }
+
+    /// Sets the view without limits: a transition's camera may go beyond
+    /// the spacing range.
+    pub(crate) fn set_raw(&mut self, bar_spacing: f64, right_offset: f64) {
+        if bar_spacing.is_finite() && bar_spacing > 0.0 && right_offset.is_finite() {
+            self.bar_spacing = bar_spacing;
+            self.right_offset = right_offset;
+            self.pending = None;
+            self.changed = true;
+        }
+    }
+
+    /// Shows logical indices `from..to` across the plot without limits.
+    pub(crate) fn set_raw_span(&mut self, from: f64, to: f64) {
+        if to > from && self.width > 0.0 {
+            self.set_raw(self.width / (to - from), to - self.last as f64 - 0.5);
+        }
+    }
+
     /// Scrolls so that the first bar sits at the left edge.
     pub(crate) fn scroll_to_first(&mut self) {
         if self.bars == 0 || self.bar_spacing <= 0.0 {

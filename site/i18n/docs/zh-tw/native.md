@@ -1,4 +1,4 @@
-<!-- source: 824d4ea76a -->
+<!-- source: 2e4d84d19e -->
 # C、C++ 與 C#
 
 `ferrochart-ffi` 是一個只有單一標頭檔 `ferrochart.h` 的 C 函式庫。可以直接從 C 與 C++ 使用，也可以從 C#、Swift、Go、Qt、Flutter 或任何能呼叫 C 的語言使用。此函式庫可以繪製到你擁有的原生視窗中，或繪製到 RGBA 緩衝區。
@@ -54,6 +54,8 @@ ferrochart_render_rgba(chart, now_ms, pixels, (size_t)w * 4, (size_t)w * h * 4);
 ```
 
 繪製到視窗：把視窗的原生控制代碼傳給 `ferrochart_attach_window`（`FERROCHART_PLATFORM_WIN32` 搭配 `HWND` 與 `HINSTANCE`，或 `FERROCHART_PLATFORM_APPKIT` 搭配 `NSView*`），在視窗調整大小時呼叫 `ferrochart_resize`，並在 `ferrochart_needs_redraw` 傳回 1 時呼叫 `ferrochart_render`。
+
+動畫（慣性捲動、[轉場動畫](transitions.md#c)、價格軸[平滑](price-scale.md#smoothing)）會隨你傳給任一渲染函式的 `now_ms` 推進；只要 `ferrochart_needs_redraw` 傳回 1，就繼續渲染。
 
 ## 標記、圖片與字型
 

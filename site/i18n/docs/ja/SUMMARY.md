@@ -1,4 +1,4 @@
-<!-- source: 64c3228c9e -->
+<!-- source: 1b7cd0c9a8 -->
 # Summary
 
 [はじめに](introduction.md)
@@ -16,6 +16,7 @@
 
 - [シリーズの種類](series.md)
 - [データとリアルタイム更新](data.md)
+- [トランジション](transitions.md)
 - [価格スケールとペイン](price-scale.md)
 - [時間軸とビューポート](time-scale.md)
 - [クロスヘアとイベント](crosshair-events.md)

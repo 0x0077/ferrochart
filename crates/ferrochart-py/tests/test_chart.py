@@ -218,6 +218,35 @@ def test_view_controls():
     c.scroll_to_realtime()
 
 
+def test_transitions_and_price_scale_smoothing():
+    c, s = chart_with(bars(300))
+    c.to_png(backend="cpu")  # lay out the old picture
+    assert c.transition_progress() is None
+    c.begin_transition(duration=350, kind="morph")
+    assert c.transition_progress() == 0.0
+    s.set_data(fc.random_walk(7, 75, START, 4 * HOUR))
+    # An image has no clock: it ends the transition and shows the new data.
+    png = c.to_png(backend="cpu")
+    assert c.transition_progress() is None
+    assert png == c.to_png(backend="cpu")
+    c.begin_transition(kind="fade")
+    s.set_data(bars(300))
+    c.finish_transition()
+    assert c.transition_progress() is None
+    c.begin_transition(duration=0)  # switches at once
+    assert c.transition_progress() is None
+    with pytest.raises(ValueError, match="morph or fade"):
+        c.begin_transition(kind="bogus")
+
+    assert c.price_scale()["smoothing"] == 0.0
+    c.apply_price_scale_options(smoothing=120)
+    assert c.price_scale()["smoothing"] == pytest.approx(120.0)
+    with pytest.raises(ValueError, match="smoothing"):
+        c.apply_price_scale_options(inverted=True, smoothing=-1)
+    ps = c.price_scale()
+    assert ps["smoothing"] == pytest.approx(120.0) and ps["inverted"] is False
+
+
 # Indicators and transforms ----------------------------------------------------
 
 

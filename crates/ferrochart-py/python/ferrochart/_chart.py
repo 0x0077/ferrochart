@@ -269,9 +269,23 @@ class Chart:
     def apply_price_scale_options(self, pane: int | None = None, **options: Any) -> None:
         """`mode` ('normal', 'logarithmic', 'percentage', 'indexed_to_100'),
         `auto_scale`, `inverted`, `margins` (top, bottom), `range` (low,
-        high)."""
+        high), `smoothing` (ms of auto-scale smoothing, default 0 = off)."""
         self._native.apply_price_scale_options(options, pane)
         self._record({"op": "priceScale", "options": _jupyter.price_scale_options(options), "pane": pane})
+
+    def begin_transition(self, duration: float = 350, kind: str = "morph") -> None:
+        """Animates the next `set_data`. `kind` is 'morph' (bars merge
+        and split by time: switching periods or chart types) or 'fade'
+        (switching symbols); `duration` in ms, 0 switches at once."""
+        self._native.begin_transition(float(duration), kind)
+
+    def finish_transition(self) -> None:
+        """Ends the running transition at once, at its final picture."""
+        self._native.finish_transition()
+
+    def transition_progress(self) -> float | None:
+        """Linear progress of the transition (0 to 1), None when there is none."""
+        return self._native.transition_progress()
 
     def fit_content(self) -> None:
         """Shows all data."""

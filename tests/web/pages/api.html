@@ -967,6 +967,104 @@ async function intro() {
   await frames();
 }
 
+// r30 transitions: beginTransition / finishTransition /
+// transitionProgress, interruption, gestures, reduced motion, smoothing.
+async function transitions() {
+  const el = document.getElementById('a');
+  const minutes = randomWalk(21, 3000, 0, 60_000);
+  // `minutes` aggregated into `period` ms bars.
+  const bars = (period) => {
+    const out = { time: [], open: [], high: [], low: [], close: [] };
+    for (let k = 0; k < minutes.time.length; k++) {
+      const t = Math.floor(Number(minutes.time[k]) / period) * period;
+      const n = out.time.length - 1;
+      if (out.time[n] === t) {
+        out.high[n] = Math.max(out.high[n], minutes.high[k]);
+        out.low[n] = Math.min(out.low[n], minutes.low[k]);
+        out.close[n] = minutes.close[k];
+      } else {
+        out.time.push(t); out.open.push(minutes.open[k]); out.high.push(minutes.high[k]);
+        out.low.push(minutes.low[k]); out.close.push(minutes.close[k]);
+      }
+    }
+    return out;
+  };
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const chart = await FerroChart.create(el, { renderer });
+  const s = chart.addCandlestickSeries();
+  s.setData(minutes);
+  await frames();
+  check('no transition at rest', chart.transitionProgress() === null, chart.transitionProgress());
+
+  // 1m → 5m: runs, then ends by itself.
+  chart.beginTransition();
+  s.setData(bars(5 * 60_000));
+  check('transition armed at 0', chart.transitionProgress() === 0, chart.transitionProgress());
+  await frames(4);
+  const mid = chart.transitionProgress();
+  check('transition runs', mid > 0 && mid < 1, mid);
+  await wait(600);
+  await frames(2);
+  check('transition ends by itself', chart.transitionProgress() === null, chart.transitionProgress());
+
+  // Interrupted by another switch: starts again from 0, then ends.
+  chart.beginTransition({ duration: 300 });
+  s.setData(bars(15 * 60_000));
+  await frames(4);
+  chart.beginTransition({ duration: 300 });
+  s.setData(minutes);
+  check('a new switch restarts at 0', chart.transitionProgress() === 0, chart.transitionProgress());
+  await wait(500);
+  await frames(2);
+  check('the interrupting transition ends', chart.transitionProgress() === null, chart.transitionProgress());
+
+  // finishTransition and a press end it.
+  chart.beginTransition({ duration: 60_000, kind: 'fade' });
+  s.setData(bars(5 * 60_000));
+  await frames(2);
+  chart.finishTransition();
+  check('finishTransition ends it', chart.transitionProgress() === null, chart.transitionProgress());
+  chart.beginTransition({ duration: 60_000 });
+  s.setData(minutes);
+  await frames(2);
+  const r = el.getBoundingClientRect();
+  await realClick(r.left + 200, r.top + 120);
+  check('a press ends it', chart.transitionProgress() === null, chart.transitionProgress());
+  await frames(2);
+
+  for (const bad of [{ kind: 'slide' }, { duration: -1 }, { duration: NaN }]) {
+    let threw = false;
+    try { chart.beginTransition(bad); } catch { threw = true; }
+    check(`beginTransition(${JSON.stringify(bad)}) throws`, threw);
+  }
+  chart.beginTransition({ duration: 0 });
+  check('duration 0 switches at once', chart.transitionProgress() === null, chart.transitionProgress());
+
+  // Reduced motion: no transition, unless respectReducedMotion is false.
+  await realInput({ type: 'reducedMotion', value: 'reduce' });
+  chart.beginTransition();
+  check('reduced motion switches at once', chart.transitionProgress() === null, chart.transitionProgress());
+  const eager = await FerroChart.create(document.getElementById('b'), { renderer, respectReducedMotion: false });
+  eager.addCandlestickSeries().setData(minutes);
+  await frames();
+  eager.beginTransition();
+  check('respectReducedMotion: false keeps it', eager.transitionProgress() === 0, eager.transitionProgress());
+  eager.finishTransition();
+  eager.destroy();
+  await realInput({ type: 'reducedMotion', value: 'no-preference' });
+
+  // Price scale smoothing: round trip, invalid values leave everything as it was.
+  check('smoothing defaults to 0', chart.priceScale().smoothing === 0, chart.priceScale().smoothing);
+  chart.applyPriceScaleOptions({ smoothing: 120 });
+  check('smoothing set', chart.priceScale().smoothing === 120, chart.priceScale().smoothing);
+  let threw = false;
+  try { chart.applyPriceScaleOptions({ inverted: true, smoothing: -5 }); } catch { threw = true; }
+  const ps = chart.priceScale();
+  check('bad smoothing throws, nothing changes', threw && ps.smoothing === 120 && ps.inverted === false, JSON.stringify(ps));
+  chart.destroy();
+  await frames();
+}
+
 // r21 image markers: registerIcon from ImageData, a canvas and a
 // URL; marker fields; folding with markerStackLimit; markerHover and the
 // markerOverflow click target; plugin icon images; re-registering a name.
@@ -1236,6 +1334,7 @@ async function hiddenCanvas() {
 try {
   await init();
   await intro();
+  await transitions();
   await plots();
   await api();
   await plugins();

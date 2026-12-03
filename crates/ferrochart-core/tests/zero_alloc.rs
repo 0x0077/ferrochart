@@ -1486,4 +1486,190 @@ mod chart_hot_paths {
             .count();
         assert!(icons > 0, "the dot was drawn");
     }
+
+    /// Five-minute bars of the one-minute data of `chart()`.
+    fn five_minutes(bars: usize) -> SeriesData {
+        let src = random_walk(5, bars, START, 60_000).unwrap();
+        let mut out = ferrochart_core::data::OhlcColumns {
+            time: Vec::new(),
+            open: Vec::new(),
+            high: Vec::new(),
+            low: Vec::new(),
+            close: Vec::new(),
+            volume: Some(Vec::new()),
+        };
+        for k in 0..src.time.len() {
+            let t = START + (src.time[k] - START).div_euclid(300_000) * 300_000;
+            let v = src.volume.as_ref().map_or(0.0, |v| v[k]);
+            let vol = out.volume.as_mut().unwrap();
+            if out.time.last() == Some(&t) {
+                let n = out.time.len() - 1;
+                out.high[n] = out.high[n].max(src.high[k]);
+                out.low[n] = out.low[n].min(src.low[k]);
+                out.close[n] = src.close[k];
+                vol[n] += v;
+            } else {
+                out.time.push(t);
+                out.open.push(src.open[k]);
+                out.high.push(src.high[k]);
+                out.low.push(src.low[k]);
+                out.close.push(src.close[k]);
+                vol.push(v);
+            }
+        }
+        SeriesData::Ohlc(out)
+    }
+
+    #[test]
+    fn transition_frames_do_not_allocate() {
+        use ferrochart_core::chart::Transition;
+        let bars = 1_000_000;
+        let (mut chart, id) = chart(bars);
+        let five = five_minutes(bars);
+        let one = SeriesData::Ohlc(random_walk(5, bars, START, 60_000).unwrap());
+        // Warm up with a whole transition each way.
+        chart.begin_transition(Transition::default());
+        chart.set_data(id, five.clone()).unwrap();
+        for k in 0..30 {
+            chart.build_frame(f64::from(k) * 16.0, &MonoMeasurer);
+        }
+        chart.begin_transition(Transition::default());
+        chart.set_data(id, one).unwrap();
+        for k in 30..60 {
+            chart.build_frame(f64::from(k) * 16.0, &MonoMeasurer);
+        }
+        // Measured: every frame after the one that starts the transition.
+        chart.begin_transition(Transition::default());
+        chart.set_data(id, five).unwrap();
+        chart.build_frame(1000.0, &MonoMeasurer);
+        let ((), n) = count_allocations(|| {
+            for k in 1..22 {
+                chart.build_frame(1000.0 + f64::from(k) * 16.0, &MonoMeasurer);
+                assert!(chart.is_animating());
+                let morphing = !chart.frame().layers[1]
+                    .cmds
+                    .iter()
+                    .any(|c| matches!(c, ferrochart_core::frame::DrawCmd::Series(_)));
+                assert!(morphing, "drawn as pieces");
+            }
+        });
+        assert_eq!(n, 0, "{n} allocations");
+    }
+
+    /// Frames of a transition after the one that starts it; `switch` replaces
+    /// the data (it may allocate) and returns the series now shown.
+    fn measure_switches(
+        chart: &mut Chart,
+        transition: ferrochart_core::chart::Transition,
+        mut switch: impl FnMut(&mut Chart, usize),
+    ) -> usize {
+        let mut t = 0.0;
+        let mut total = 0;
+        for round in 0..4 {
+            chart.begin_transition(transition);
+            switch(chart, round);
+            t += 1000.0;
+            chart.build_frame(t, &MonoMeasurer);
+            let ((), n) = count_allocations(|| {
+                for k in 1..22 {
+                    chart.build_frame(t + f64::from(k) * 16.0, &MonoMeasurer);
+                    assert!(chart.is_animating());
+                }
+            });
+            // The first two rounds warm up both directions.
+            if round >= 2 {
+                total += n;
+            }
+        }
+        total
+    }
+
+    #[test]
+    fn type_switch_frames_do_not_allocate() {
+        use ferrochart_core::chart::Transition;
+        use ferrochart_core::data::ValueColumns;
+        let bars = 100_000;
+        let (mut chart, id) = chart(bars);
+        let ohlc = random_walk(5, bars, START, 60_000).unwrap();
+        let line = ValueColumns {
+            time: ohlc.time.clone(),
+            value: ohlc.close.clone(),
+            color: None,
+        };
+        let pane = chart.main_pane();
+        let mut shown = id;
+        let n = measure_switches(&mut chart, Transition::default(), |c, round| {
+            c.remove_series(shown).unwrap();
+            let (kind, data) = if round % 2 == 0 {
+                (SeriesKind::Line, SeriesData::Value(line.clone()))
+            } else {
+                (SeriesKind::Candlestick, SeriesData::Ohlc(ohlc.clone()))
+            };
+            shown = c.add_series(pane, kind, SeriesOptions::default()).unwrap();
+            c.set_data(shown, data).unwrap();
+        });
+        assert_eq!(n, 0, "{n} allocations");
+    }
+
+    #[test]
+    fn fade_frames_do_not_allocate() {
+        use ferrochart_core::chart::{Transition, TransitionKind};
+        let bars = 100_000;
+        let (mut chart, id) = chart(bars);
+        let a = random_walk(5, bars, START, 60_000).unwrap();
+        let mut b = random_walk(9, bars, START, 60_000).unwrap();
+        for v in [&mut b.open, &mut b.high, &mut b.low, &mut b.close] {
+            for x in v.iter_mut() {
+                *x *= 3.0;
+            }
+        }
+        let fade = Transition {
+            kind: TransitionKind::Fade,
+            ..Transition::default()
+        };
+        let n = measure_switches(&mut chart, fade, |c, round| {
+            let data = if round % 2 == 0 { &b } else { &a };
+            c.set_data(id, SeriesData::Ohlc(data.clone())).unwrap();
+        });
+        assert_eq!(n, 0, "{n} allocations");
+    }
+
+    #[test]
+    fn price_smoothing_does_not_allocate() {
+        use ferrochart_core::price_scale::ScaleSide;
+        let (mut chart, id) = chart(100_000);
+        let pane = chart.main_pane();
+        chart
+            .price_scale(pane, ScaleSide::Right)
+            .unwrap()
+            .set_smoothing_ms(120.0)
+            .unwrap();
+        let last = START + 99_999 * 60_000;
+        let step = |chart: &mut Chart, k: u32| {
+            let v = 100.0 + f64::from(k % 40) * 2.0;
+            chart
+                .update_last(
+                    id,
+                    BarUpdate {
+                        time: last,
+                        open: v,
+                        high: v + 30.0,
+                        low: v - 1.0,
+                        close: v,
+                        volume: Some(1.0),
+                    },
+                )
+                .unwrap();
+            chart.build_frame(f64::from(k) * 16.0, &MonoMeasurer);
+        };
+        for k in 0..100 {
+            step(&mut chart, k);
+        }
+        let ((), n) = count_allocations(|| {
+            for k in 100..300 {
+                step(&mut chart, k);
+            }
+        });
+        assert_eq!(n, 0, "{n} allocations");
+    }
 }

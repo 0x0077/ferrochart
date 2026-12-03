@@ -1,4 +1,4 @@
-<!-- source: 9914dfe76f -->
+<!-- source: 50198d4aaa -->
 # 价格轴与窗格
 
 图表是由共用时间轴的多个窗格上下堆叠而成的。每个窗格在右侧都有自己的价格轴。本章介绍窗格的创建和尺寸调整、把系列放到窗格上，以及价格轴选项。
@@ -81,7 +81,8 @@ chart.applyPriceScaleOptions({ margins: { top: 0.2, bottom: 0.1 } }, pane);
 
 const s = chart.priceScale();
 // { mode: 'logarithmic', autoScale: true, inverted: false,
-//   margins: { top: 0.1, bottom: 0.1 }, range: { low: 98.2, high: 112.7 } }
+//   margins: { top: 0.1, bottom: 0.1 }, range: { low: 98.2, high: 112.7 },
+//   smoothing: 0 }
 ```
 
 | 选项 | 类型 | 默认值 | 含义 |
@@ -91,10 +92,11 @@ const s = chart.priceScale();
 | `inverted` | `boolean` | `false` | 较高的价格画在下方 |
 | `margins` | `{ top, bottom }` | `{ top: 0.1, bottom: 0.1 }` | 数据上方和下方的空白，占窗格高度的比例 |
 | `range` | `{ low, high }` | 跟随数据 | 显示的价格范围（不含边距）。设置后会关闭自动缩放。 |
+| `smoothing` | `number` | `0` | 自动缩放平滑过渡到新范围时的时间常数（ms），见[平滑](#smoothing) |
 
 `priceScale().range` 始终是当前显示的范围，自动缩放时也是如此。
 
-各选项按 `mode`、`margins`、`inverted`、`range`、`autoScale` 的顺序应用。无效的值会抛出异常；按此顺序排在它之前的选项已经应用。
+各选项按 `mode`、`margins`、`inverted`、`range`、`autoScale`、`smoothing` 的顺序应用。无效的值会抛出异常，价格轴保持原样：要么所有选项都生效，要么全不生效。
 
 ### 模式
 
@@ -140,6 +142,25 @@ chart.applyPriceScaleOptions({ margins: { top: 0.3, bottom: 0.05 } });
 ```ts
 chart.applyPriceScaleOptions({ inverted: true });
 ```
+
+### 平滑
+
+默认情况下，一旦可见数据需要，自动缩放的范围会立即跳到新的最高价和最低价。`smoothing` 让它平滑地过渡过去：它是以毫秒为单位的时间常数（默认 0，即关闭）。开启平滑后，实时更新把价格推出边缘时、平移和缩放时，以及[过渡动画](transitions.md)之后，范围都会平滑移动。
+
+```ts
+chart.applyPriceScaleOptions({ smoothing: 150 });
+console.log(chart.priceScale().smoothing); // 150
+```
+
+只有自动发生的变化才会被平滑。拖动价格轴、双击重置价格轴以及开启 `autoScale` 都会立即改变范围。`smoothing` 必须是大于或等于 0 的有限数，否则会抛出异常。
+
+在其他语言中：
+
+| 语言 | 调用 |
+|---|---|
+| Python | `chart.apply_price_scale_options(smoothing=150)` |
+| Rust | `chart.price_scale(pane, ScaleSide::Right)`，然后 `.set_smoothing_ms(150.0)?` |
+| C | `ferrochart_set_price_smoothing(chart, FERROCHART_MAIN_PANE, FERROCHART_SCALE_RIGHT, 150.0f)` |
 
 ## 示例：比较两个品种
 
