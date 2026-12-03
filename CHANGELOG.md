@@ -7,9 +7,11 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-More trading tools (M6.7), in `@ferrochart/core/trading` and
+## [0.8.0] - 2026-12-04
+
+More trading tools, in `@ferrochart/core/trading` and
 `@ferrochart/core/trading-trigger`, and transitions when switching periods,
-chart types and symbols (M6.8).
+chart types and symbols.
 
 ### Added
 

@@ -1,12 +1,12 @@
-<!-- source: d01c62107c -->
+<!-- source: 7bcecdc922 -->
 # デスクトップ（Rust + winit）
 
 `ferrochart-winit`はウィンドウを開き、wgpuでレンダリングし、マウス、トラックパッド、キーボードの入力を処理します。渡すのは`Chart`と、必要に応じてコールバックです。
 
 ```toml
 [dependencies]
-ferrochart-core = "0.7"
-ferrochart-winit = "0.7"
+ferrochart-core = "0.8"
+ferrochart-winit = "0.8"
 ```
 
 ## データを表示するウィンドウ
