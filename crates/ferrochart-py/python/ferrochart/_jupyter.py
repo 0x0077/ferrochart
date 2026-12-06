@@ -237,6 +237,11 @@ FOLD_AFTER = 64
 
 _DATA_OPS = ("setData", "append", "update")
 
+#: Operations sent to the views shown now but not kept: a transition animates
+#: a change as it happens, and a view rendered later (or a page reload) builds
+#: the final picture at once.
+_LIVE_OPS = ("beginTransition", "finishTransition")
+
 
 def _apply_update(cols: dict[str, np.ndarray], op: Mapping[str, Any]) -> dict[str, np.ndarray]:
     """`cols` after the update `op`, as the engine applies it: a chart bar at
@@ -310,6 +315,10 @@ class Recorder:
 
     def record(self, op: dict[str, Any], buffer: bytes | None = None) -> None:
         self.seq += 1
+        if op["op"] in _LIVE_OPS:
+            if self.widget is not None:
+                self.widget._broadcast(self.seq, op, buffer)
+            return
         self._compact(op)
         self.ops.append((self.seq, op, buffer))
         if op["op"] in _DATA_OPS:

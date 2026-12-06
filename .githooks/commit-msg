@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Commit message rules. Enable with: git config core.hooksPath .githooks
+#  - The subject is a Conventional Commit: type(scope): summary
+#  - A commit that changes golden images changes nothing else and has a body
+#    that says why the images changed.
+set -euo pipefail
+msg_file=$1
+subject=$(grep -v '^#' "$msg_file" | sed -n '1p')
+types='feat|fix|perf|refactor|docs|test|build|chore|style|ci|revert|merge'
+if ! printf '%s' "$subject" | grep -qE "^($types)(\([^)]+\))?!?: .+"; then
+    case $subject in Merge*|fixup!*|squash!*|amend!*) ;; *)
+        echo "commit-msg: subject must be a Conventional Commit, e.g. 'feat(core): ...' (types: ${types//|/, })" >&2
+        exit 1 ;;
+    esac
+fi
+# Merges bring in already-checked commits.
+git rev-parse -q --verify MERGE_HEAD >/dev/null && exit 0
+staged=$(git diff --cached --name-only)
+golden=$(printf '%s\n' "$staged" | grep -c '/tests/golden/' || true)
+if [ "$golden" -gt 0 ]; then
+    other=$(printf '%s\n' "$staged" | grep -v '/tests/golden/' | grep -c . || true)
+    if [ "$other" -gt 0 ]; then
+        echo "commit-msg: golden images must be updated in their own commit ($other other file(s) staged)" >&2
+        exit 1
+    fi
+    body=$(grep -v '^#' "$msg_file" | sed '1,/^$/d' | grep -v '^Co-Authored-By:' | grep -c '[^[:space:]]' || true)
+    if [ "$body" -eq 0 ]; then
+        echo "commit-msg: a golden update needs a body explaining why the images changed" >&2
+        exit 1
+    fi
+fi

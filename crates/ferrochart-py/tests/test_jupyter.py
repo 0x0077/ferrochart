@@ -314,3 +314,24 @@ def test_look_options_are_recorded_camel_cased(recording):
     assert ops[1]["options"] == {"crosshairStyle": {"dot": {"radius": 3}}, "priceAxis": True}
     assert c._theme == "dark"
     assert fc.Chart(attribution_logo=False)._options == {"attributionLogo": False}
+
+
+def test_transitions_reach_live_views_only(recording):
+    c = fc.Chart(width=500, height=300)
+    s = c.add_series("candlestick")
+    s.set_data(fc.random_walk(1, 50, 0, HOUR))
+    sent = []
+
+    class Widget:
+        def _broadcast(self, seq, op, buffer):
+            sent.append((seq, op["op"]))
+
+    c._rec.widget = Widget()
+    c.begin_transition(200, "fade")
+    s.set_data(fc.random_walk(2, 40, 0, HOUR))
+    c.finish_transition()
+    assert [name for _, name in sent] == ["beginTransition", "setData", "finishTransition"]
+    assert [seq for seq, _ in sent] == [3, 4, 5]
+    # A view rendered later builds the final picture without animating.
+    seq, ops, _ = c._rec.snapshot()
+    assert seq == 5 and [op["op"] for op in ops] == ["addSeries", "setData"]

@@ -408,6 +408,12 @@ class View {
         case 'priceScale':
           c.applyPriceScaleOptions(op.options, pane);
           break;
+        case 'beginTransition':
+          c.beginTransition({ duration: op.duration, kind: op.kind });
+          break;
+        case 'finishTransition':
+          c.finishTransition();
+          break;
         case 'fitContent':
           c.fitContent();
           break;

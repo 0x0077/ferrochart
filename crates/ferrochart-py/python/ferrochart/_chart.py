@@ -278,10 +278,12 @@ class Chart:
         and split by time: switching periods or chart types) or 'fade'
         (switching symbols); `duration` in ms, 0 switches at once."""
         self._native.begin_transition(float(duration), kind)
+        self._record({"op": "beginTransition", "duration": float(duration), "kind": kind})
 
     def finish_transition(self) -> None:
         """Ends the running transition at once, at its final picture."""
         self._native.finish_transition()
+        self._record({"op": "finishTransition"})
 
     def transition_progress(self) -> float | None:
         """Linear progress of the transition (0 to 1), None when there is none."""

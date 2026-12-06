@@ -78,6 +78,9 @@ dr.add("horizontal_line", [(t(100), float(d["close"][100]))])  # dropped by the 
 chart.load_state(state)
 dr.set_param(dr.ids()[-1], "levels", [0, 0.5, 1])  # the reloaded Fibonacci retracement
 dr.set_visible(dr.ids()[0], True)
+# A transition reaches the view live and ends at the final picture.
+chart.begin_transition(200, "morph")
+chart.finish_transition()
 chart.to_png(out / "after.png", backend="cpu")
 range_after = chart.visible_logical_range()
 

@@ -47,6 +47,9 @@ async function main() {
   const errors = [];
   const origError = console.error;
   console.error = (...a) => { errors.push(a.map(String).join(' ')); origError(...a); };
+  // Unknown operations only warn: count them as errors here.
+  const origWarn = console.warn;
+  console.warn = (...a) => { if (String(a[0]).startsWith('ferrochart:')) errors.push(a.map(String).join(' ')); origWarn(...a); };
 
   const mod = await import(dir + 'widget.mjs');
   const el = document.getElementById('el');

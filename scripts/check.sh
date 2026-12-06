@@ -9,6 +9,13 @@ step() { printf '\n==> %s\n' "$*"; }
 step "fmt"
 cargo fmt --all --check
 
+step "repository rules (dependencies, Frame types)"
+scripts/lint.py
+if [ -x scripts/lint-private.sh ]; then scripts/lint-private.sh; fi
+if [ "$(git config core.hooksPath || true)" != .githooks ]; then
+    echo "warning: commit hooks are off. Run: git config core.hooksPath .githooks" >&2
+fi
+
 step "clippy (workspace)"
 cargo clippy --workspace --exclude ferrochart-py --all-targets -- -D warnings
 
