@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useI18n } from './I18n';
 import { highlight } from '@/lib/highlight';
 
@@ -172,17 +172,48 @@ const CheckIcon = () => (
 function Copy({ text, label }: { text: string; label: string }) {
   const { t } = useI18n();
   const [done, setDone] = useState(false);
+  const seqRef = useRef(0);
+  const timerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    seqRef.current += 1;
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    setDone(false);
+    return () => {
+      seqRef.current += 1;
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+    };
+  }, [text]);
+
   return (
     <button
       type="button"
       aria-label={label}
       className="copy inline-flex items-center gap-1.5 rounded-md px-2 py-1 font-mono text-[11px] text-on-chart-muted transition hover:bg-white/10 hover:text-on-chart"
-      onClick={() =>
-        navigator.clipboard?.writeText(text).then(() => {
-          setDone(true);
-          setTimeout(() => setDone(false), 1400);
-        })
-      }
+      onClick={() => {
+        const seq = ++seqRef.current;
+        if (timerRef.current !== null) {
+          window.clearTimeout(timerRef.current);
+          timerRef.current = null;
+        }
+        navigator.clipboard?.writeText(text).then(
+          () => {
+            if (seqRef.current !== seq) return;
+            setDone(true);
+            timerRef.current = window.setTimeout(() => {
+              timerRef.current = null;
+              if (seqRef.current === seq) setDone(false);
+            }, 1400);
+          },
+          () => {},
+        );
+      }}
     >
       {done ? <CheckIcon /> : <CopyIcon />}
       {done ? t.viewer.copied : t.viewer.copy}

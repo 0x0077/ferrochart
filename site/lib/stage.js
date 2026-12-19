@@ -80,7 +80,10 @@ export function createStage(host, hooks = {}) {
   async function show(demo, mode = 'switch') {
     if (!state.alive) return;
     if (state.busy) { state.pending = { demo, mode }; return; }
-    if (state.demo === demo && state.handle) return;
+    if (state.demo === demo && state.handle) {
+      hooks.onShown?.(demo, state.handle.view?.renderer === 'webgpu' ? 'WebGPU' : 'WebGL2');
+      return;
+    }
     state.busy = true;
     state.demo = demo;
     if (mode !== 'intro') state.want = null;

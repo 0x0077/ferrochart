@@ -121,11 +121,13 @@ export const ko: Messages = {
     close: '자세히 닫기',
     howTo: '사용 방법',
     steps: ['패키지 설치', 'canvas에 생성', '데이터 전달: 이 페이지는 사이트 자체 서버의 합성 데이터를 사용합니다', '이 예제의 API 사용: 전체 코드는 아래에 있습니다'],
+    stepDataLive: '데이터 전달: 이 페이지는 사이트 자체 서버의 OKX 실시간 데이터를 사용합니다',
     apiUsed: '사용한 API',
     example: '예제',
     renderer: '렌더러',
     data: '데이터',
     dataValue: '이 사이트의 합성 시장 데이터입니다. 실제 데이터 소스로 바꿔 사용하세요.',
+    dataLiveValue: '이 사이트의 OKX 실시간 시장 데이터입니다. 자체 데이터 소스로 바꿔 사용하세요.',
     licence: '라이선스',
   },
   docs: {

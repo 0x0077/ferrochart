@@ -102,6 +102,9 @@ export function Viewer({ request, onClosed }: { request: OpenRequest | null; onC
   /** The card the viewer grew out of (hidden meanwhile), and the skip of the opening. */
   const card = useRef<HTMLElement | null>(null);
   const skip = useRef<(() => void) | null>(null);
+  const shownDemoRef = useRef<Demo | null>(null);
+  const copySeqRef = useRef(0);
+  const copyTimerRef = useRef<number | null>(null);
 
   // The imperative stage, made once.
   useEffect(() => {
@@ -112,11 +115,13 @@ export function Viewer({ request, onClosed }: { request: OpenRequest | null; onC
     stage.current = import('@/lib/stage.js').then((m) => {
       const s: Stage = m.createStage(host.current as HTMLElement, {
         onShown: (d: Demo, r: string) => {
+          shownDemoRef.current = d;
           setLive(fmt(t.viewer.live, { r }));
           setRenderer(r);
           site.shown = d.id;
         },
         onError: (d: Demo, message: string) => {
+          shownDemoRef.current = null;
           setLive(t.viewer.failed);
           site.errors.push(`${d.id}: ${message}`);
         },
@@ -139,6 +144,11 @@ export function Viewer({ request, onClosed }: { request: OpenRequest | null; onC
   const select = useCallback((d: Demo) => {
     const c = catOf(d);
     if (c) setCat(c);
+    if (d === shownDemoRef.current) {
+      skip.current?.();
+      return;
+    }
+    shownDemoRef.current = null;
     setDemo(d);
     setLive(t.viewer.starting);
     skip.current?.();
@@ -238,6 +248,7 @@ export function Viewer({ request, onClosed }: { request: OpenRequest | null; onC
   const close = useCallback(() => {
     if (phaseRef.current === 'hidden' || phaseRef.current === 'closing') return;
     skip.current?.();
+    shownDemoRef.current = null;
     setPhase('closing');
     setShell(false);
     setDetails(false);
@@ -323,14 +334,41 @@ export function Viewer({ request, onClosed }: { request: OpenRequest | null; onC
       ?.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: reducedMotion() ? 'auto' : 'smooth' });
   }, [demo, sections]);
 
+  const isHidden = phase === 'hidden';
+  useEffect(() => {
+    copySeqRef.current += 1;
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+    setCopy(t.viewer.copy);
+    return () => {
+      copySeqRef.current += 1;
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    };
+  }, [demo, isHidden, t.viewer.copy]);
+
   const onCopy = async () => {
+    const seq = ++copySeqRef.current;
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
     try {
       await navigator.clipboard.writeText(source(demo));
+      if (copySeqRef.current !== seq) return;
       setCopy(t.viewer.copied);
     } catch {
+      if (copySeqRef.current !== seq) return;
       setCopy(t.viewer.copyFailed);
     }
-    setTimeout(() => setCopy(t.viewer.copy), 1400);
+    copyTimerRef.current = window.setTimeout(() => {
+      copyTimerRef.current = null;
+      if (copySeqRef.current === seq) setCopy(t.viewer.copy);
+    }, 1400);
   };
 
   const moveChart = useCallback((el: HTMLElement | null) => {
