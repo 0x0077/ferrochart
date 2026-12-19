@@ -162,10 +162,10 @@ export function Library({ initial }: { initial?: { cat: string; demo: string } }
           ))}
         </div>
       </details>
-      <Viewer request={request} onClosed={() => {
+      <Viewer request={request} onClosed={(closed) => {
         // Deep links have their own static content; closing returns to the homepage.
         if (initial) window.location.reload();
-        else setRequest(null);
+        else setRequest((cur) => (closed && cur !== closed ? cur : null));
       }} />
     </>
   );

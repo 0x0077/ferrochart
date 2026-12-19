@@ -17,7 +17,6 @@ export { warm };
 import { dissolve } from './dissolve.js';
 import { reducedMotion } from './reveal.js';
 
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const frames = (n) => new Promise((r) => {
   const step = () => (n-- > 0 ? requestAnimationFrame(step) : r());
   step();
@@ -41,8 +40,52 @@ export function createStage(host, hooks = {}) {
   const surface = document.createElement('div');
   surface.className = 'stage-surface';
   host.append(surface);
-  const state = { demo: null, handle: null, slot: null, loading: null, busy: false, pending: null, alive: true, want: null };
+  const state = {
+    demo: null,
+    handle: null,
+    slot: null,
+    loading: null,
+    busy: false,
+    pending: null,
+    alive: true,
+    want: null,
+    gen: 0,
+    skipped: false,
+    views: [],
+    cancelSleep: null,
+  };
   const accent = () => hooks.accent?.() ?? '#4cc9f0';
+
+  /** Cancellable wait so `clear`/`destroy` wake a suspended `show` at once. */
+  function sleep(ms) {
+    return new Promise((resolve) => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        if (state.cancelSleep === finish) state.cancelSleep = null;
+        resolve();
+      };
+      const timer = setTimeout(finish, ms);
+      state.cancelSleep = finish;
+    });
+  }
+
+  /** Awaits `promise` unless `clear`/`destroy` cancels the wait first. */
+  function awaitCancellable(promise) {
+    return new Promise((resolve) => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        if (state.cancelSleep === finish) state.cancelSleep = null;
+        resolve();
+      };
+      state.cancelSleep = finish;
+      Promise.resolve(promise).then(finish, finish);
+    });
+  }
 
   function newSlot() {
     const slot = document.createElement('div');
@@ -77,102 +120,151 @@ export function createStage(host, hooks = {}) {
    * - 'plain': it fades in (deep links, reduced motion).
    * Resolves once the new chart has started (or failed).
    */
-  async function show(demo, mode = 'switch') {
+  function show(demo, mode = 'switch') {
+    return runShow(demo, mode, false);
+  }
+
+  async function runShow(demo, mode, preskipped) {
     if (!state.alive) return;
-    if (state.busy) { state.pending = { demo, mode }; return; }
+    if (state.busy) { state.pending = { demo, mode, skipped: preskipped }; return; }
     if (state.demo === demo && state.handle) return;
+    const gen = ++state.gen;
     state.busy = true;
     state.demo = demo;
+    state.skipped = preskipped;
+    state.views = [];
     if (mode !== 'intro') state.want = null;
-    const old = state.handle;
-    const oldSlot = state.slot;
-    const t0 = performance.now();
-    let dust = Promise.resolve();
-    if (old && oldSlot) {
-      const canvas = oldSlot.querySelector('canvas.chart');
-      const r = surface.getBoundingClientRect();
-      // Only a chart that was on screen turns to dust.
-      const seen = oldSlot.dataset.shown === '1';
-      const snap = mode === 'switch' && seen && !reducedMotion()
-        ? await snapshot(old.view, canvas, r.width, r.height, Math.min(devicePixelRatio || 1, 2))
-        : null;
-      if (snap) {
-        oldSlot.classList.add('leaving');
-        dust = dissolve(snap, surface);
-      } else {
-        oldSlot.style.opacity = '0';
-        await sleep(250);
-      }
-      oldSlot.style.pointerEvents = 'none';
-      drop(old, oldSlot);
-      state.handle = null;
-    } else if (oldSlot) {
-      oldSlot.remove(); // a failed start left an empty slot
-    }
-    surface.querySelectorAll('.error').forEach((n) => n.remove());
-    const { slot, canvas } = newSlot();
-    state.slot = slot;
-    // Shown while the engine, the GPU and the data load (after a short
-    // delay, so a fast start does not flash it).
-    const loading = document.createElement('div');
-    loading.className = 'stage-loading';
-    loading.setAttribute('aria-hidden', 'true');
-    loading.style.setProperty('--pen', accent());
-    // On the surface, not the slot: a 'plain' slot is transparent until ready.
-    state.loading?.remove();
-    state.loading = loading;
-    surface.append(loading);
-    const hold = mode !== 'plain' && !reducedMotion();
-    if (!hold) slot.classList.add('entering');
-    let ok = false;
+    let loading = null;
     try {
-      const handle = await run(demo, canvas, {
-        // Empty from the first frame: the data waits for the intro.
-        onCreate: hold ? (v) => { v.playIntro({ delay: HOLD }).catch(() => {}); } : undefined,
-      });
-      if (!state.alive || state.slot !== slot) {
-        drop(handle, slot); // cleared while the chart was starting
-      } else {
+      const old = state.handle;
+      const oldSlot = state.slot;
+      const t0 = performance.now();
+      let dust = Promise.resolve();
+      if (old && oldSlot) {
+        const canvas = oldSlot.querySelector('canvas.chart');
+        const r = surface.getBoundingClientRect();
+        // Only a chart that was on screen turns to dust.
+        const seen = oldSlot.dataset.shown === '1';
+        const snap = mode === 'switch' && seen && !reducedMotion()
+          ? await snapshot(old.view, canvas, r.width, r.height, Math.min(devicePixelRatio || 1, 2))
+          : null;
+        if (!state.alive || state.gen !== gen) return;
+        if (snap) {
+          oldSlot.classList.add('leaving');
+          dust = dissolve(snap, surface);
+        } else {
+          oldSlot.style.opacity = '0';
+          await sleep(250);
+          if (!state.alive || state.gen !== gen) return;
+        }
+        oldSlot.style.pointerEvents = 'none';
+        drop(old, oldSlot);
+        state.handle = null;
+      } else if (oldSlot) {
+        oldSlot.remove(); // a failed start left an empty slot
+        state.slot = null;
+      }
+      if (!state.alive || state.gen !== gen) return;
+      surface.querySelectorAll('.error').forEach((n) => n.remove());
+      const { slot, canvas } = newSlot();
+      state.slot = slot;
+      // Shown while the engine, the GPU and the data load (after a short
+      // delay, so a fast start does not flash it).
+      loading = document.createElement('div');
+      loading.className = 'stage-loading';
+      loading.setAttribute('aria-hidden', 'true');
+      loading.style.setProperty('--pen', accent());
+      // On the surface, not the slot: a 'plain' slot is transparent until ready.
+      state.loading?.remove();
+      state.loading = loading;
+      surface.append(loading);
+      const hold = mode !== 'plain' && !reducedMotion();
+      if (!hold) slot.classList.add('entering');
+      let ok = false;
+      let handle = null;
+      try {
+        handle = await run(demo, canvas, {
+          // Empty from the first frame: the data waits for the intro.
+          onCreate: hold
+            ? (v) => {
+                if (state.slot !== slot || state.skipped || !state.alive || state.gen !== gen) return;
+                state.views.push(v);
+                v.playIntro({ delay: HOLD }).catch(() => {});
+              }
+            : undefined,
+        });
+        if (!state.alive || state.gen !== gen || state.slot !== slot) {
+          drop(handle, slot); // cleared while the chart was starting
+          return;
+        }
         state.handle = handle;
         ok = true;
         hooks.onShown?.(demo, handle.view?.renderer === 'webgpu' ? 'WebGPU' : 'WebGL2');
+      } catch (e) {
+        if (!state.alive || state.gen !== gen || state.slot !== slot) return;
+        state.views = [];
+        const message = String(e?.message ?? e);
+        console.error(e);
+        hooks.onError?.(demo, message);
+        const err = document.createElement('p');
+        err.className = 'error';
+        err.textContent = (hooks.couldNotStart ?? 'This chart could not start: {message}').replace('{message}', message);
+        slot.append(err);
+        slot.dataset.shown = '1';
       }
-    } catch (e) {
-      const message = String(e?.message ?? e);
-      console.error(e);
-      hooks.onError?.(demo, message);
-      const err = document.createElement('p');
-      err.className = 'error';
-      err.textContent = (hooks.couldNotStart ?? 'This chart could not start: {message}').replace('{message}', message);
-      slot.append(err);
-      slot.dataset.shown = '1';
+      if (ok) {
+        if (!state.alive || state.gen !== gen || state.slot !== slot) return;
+        await frames(2); // the first frame lands
+        if (!state.alive || state.gen !== gen || state.slot !== slot) return;
+      }
+      loading.remove();
+      if (state.loading === loading) state.loading = null;
+      if (!hold) {
+        requestAnimationFrame(() => slot.classList.remove('entering'));
+        slot.dataset.shown = '1';
+      } else if (ok && state.slot === slot && state.gen === gen) {
+        if (state.skipped) {
+          for (const v of viewsOf(handle)) {
+            try { v.finishIntro(); } catch { /* gone */ }
+          }
+          slot.dataset.shown = '1';
+        } else if (mode === 'switch') {
+          // The drawing follows the dust's sweep from the left.
+          const wait = t0 + SWITCH_DRAW_AFTER - performance.now();
+          if (wait > 0) await sleep(wait);
+          if (!state.alive || state.gen !== gen || state.slot !== slot) return;
+          if (state.skipped) {
+            for (const v of viewsOf(handle)) {
+              try { v.finishIntro(); } catch { /* gone */ }
+            }
+            slot.dataset.shown = '1';
+          } else {
+            await draw(SWITCH_DRAW);
+            if (!state.alive || state.gen !== gen) return;
+          }
+        } else if (mode === 'intro' && state.want) {
+          // `reveal` was called before the chart was ready: draw now.
+          const want = state.want;
+          state.want = null;
+          want.start(draw(want.duration));
+        }
+      }
+      if (!ok && state.want) {
+        state.want.start(Promise.resolve());
+        state.want = null;
+      }
+      await awaitCancellable(dust);
+      if (!state.alive || state.gen !== gen) return;
+    } finally {
+      if (loading) {
+        loading.remove();
+        if (state.loading === loading) state.loading = null;
+      }
+      state.busy = false;
+      const next = state.pending;
+      state.pending = null;
+      if (state.alive && next) runShow(next.demo, next.mode, next.skipped);
     }
-    if (ok) await frames(2); // the first frame lands
-    loading.remove();
-    if (state.loading === loading) state.loading = null;
-    if (!hold) {
-      requestAnimationFrame(() => slot.classList.remove('entering'));
-      slot.dataset.shown = '1';
-    } else if (ok && mode === 'switch' && state.slot === slot) {
-      // The drawing follows the dust's sweep from the left.
-      const wait = t0 + SWITCH_DRAW_AFTER - performance.now();
-      if (wait > 0) await sleep(wait);
-      if (state.slot === slot) await draw(SWITCH_DRAW);
-    } else if (ok && mode === 'intro' && state.slot === slot && state.want) {
-      // `reveal` was called before the chart was ready: draw now.
-      const want = state.want;
-      state.want = null;
-      want.start(draw(want.duration));
-    }
-    if (!ok && state.want) {
-      state.want.start(Promise.resolve());
-      state.want = null;
-    }
-    await dust;
-    state.busy = false;
-    const next = state.pending;
-    state.pending = null;
-    if (next && next.demo !== state.demo) show(next.demo, next.mode);
   }
 
   /**
@@ -190,39 +282,55 @@ export function createStage(host, hooks = {}) {
     const start = (drawing) => begin({ drawing });
     const done = began.then((b) => b.drawing);
     const started = began.then(() => {});
-    if (state.handle && state.slot) start(draw(duration));
-    else if (state.slot && state.demo) state.want = { duration, start };
-    else start(Promise.resolve());
+    if (state.pending?.mode === 'intro') {
+      if (state.pending.skipped) start(Promise.resolve());
+      else state.want = { duration, start };
+    } else if (state.skipped) {
+      start(Promise.resolve());
+    } else if (state.handle && state.slot) {
+      start(draw(duration));
+    } else if (state.slot && state.demo) {
+      state.want = { duration, start };
+    } else {
+      start(Promise.resolve());
+    }
     return { started, done, finish: skip };
   }
 
   /** Jumps to the end of the opening or a switch: the whole chart now. */
   function skip() {
+    state.skipped = true;
+    if (state.pending) state.pending.skipped = true;
     if (state.want) {
       state.want.start(Promise.resolve());
       state.want = null;
     }
     if (state.slot) state.slot.dataset.shown = '1';
-    for (const v of viewsOf(state.handle)) {
+    for (const v of new Set([...state.views, ...viewsOf(state.handle)])) {
       try { v.finishIntro(); } catch { /* gone */ }
     }
+    state.views = [];
   }
 
   /** Destroys the chart; resolves once its GPU device is gone. */
   function clear() {
+    state.gen++;
+    state.cancelSleep?.();
+    state.cancelSleep = null;
     skip();
     state.loading?.remove();
     state.loading = null;
     const gone = state.handle || state.slot ? drop(state.handle, state.slot) : Promise.resolve();
-    Object.assign(state, { demo: null, handle: null, slot: null, pending: null, want: null });
+    Object.assign(state, { demo: null, handle: null, slot: null, pending: null, want: null, skipped: false, views: [] });
     surface.querySelectorAll('.error, .dust, .intact').forEach((n) => n.remove());
     return gone;
   }
 
   /** For good: `clear` and ignore later calls. */
   function destroy() {
-    const gone = clear();
     state.alive = false;
+    state.gen++;
+    const gone = clear();
     surface.remove();
     return gone;
   }
