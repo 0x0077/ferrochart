@@ -1,8 +1,11 @@
 # Building from source
 
-Requires Rust 1.93 or newer. For the web package: the `wasm32-unknown-unknown`
-target and [wasm-pack](https://github.com/wasm-bindgen/wasm-pack). For the
-browser tests and the comparison page: Node.js 20+.
+The engine crates support Rust 1.93 or newer (and `scripts/check.sh` requires
+the `1.93` rustup toolchain for the MSRV check), while building the default
+workspace including `example-egui` requires Rust 1.95 or newer. For the web
+package: the `wasm32-unknown-unknown` target and
+[wasm-pack](https://github.com/wasm-bindgen/wasm-pack). For the browser tests
+and the comparison page: Node.js 20+.
 
 ```bash
 git clone https://github.com/0x0077/ferrochart.git
@@ -14,7 +17,7 @@ cargo run -p example-desktop --release
 
 # Web package and demo
 rustup target add wasm32-unknown-unknown
-(cd crates/ferrochart-wasm && wasm-pack build --release --target web)
+scripts/build-npm.sh                   # runs wasm-pack and stages handwritten JS/TS bindings needed by tests/web
 python3 -m http.server 8000            # open http://localhost:8000/examples/web/
 
 # Browser smoke test (Chrome, Firefox, WebKit) and TypeScript type check

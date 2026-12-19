@@ -1,7 +1,7 @@
-<!-- source: 07c5b8920a -->
+<!-- source: 32df280bb4 -->
 # ソースからのビルド
 
-Rust 1.93以降が必要です。Webパッケージには`wasm32-unknown-unknown`ターゲットと [wasm-pack](https://github.com/wasm-bindgen/wasm-pack) が、ブラウザーテストと比較ページにはNode.js 20以降が必要です。
+エンジンクレートはRust 1.93以降に対応しています（また、`scripts/check.sh`のMSRVチェックには`1.93`のrustupツールチェーンが必要です）。一方、`example-egui`を含むデフォルトのワークスペースをビルドするにはRust 1.95以降が必要です。Webパッケージには`wasm32-unknown-unknown`ターゲットと [wasm-pack](https://github.com/wasm-bindgen/wasm-pack) が、ブラウザーテストと比較ページにはNode.js 20以降が必要です。
 
 ```bash
 git clone https://github.com/0x0077/ferrochart.git
@@ -13,7 +13,7 @@ cargo run -p example-desktop --release
 
 # Web package and demo
 rustup target add wasm32-unknown-unknown
-(cd crates/ferrochart-wasm && wasm-pack build --release --target web)
+scripts/build-npm.sh                   # runs wasm-pack and stages handwritten JS/TS bindings needed by tests/web
 python3 -m http.server 8000            # open http://localhost:8000/examples/web/
 
 # Browser smoke test (Chrome, Firefox, WebKit) and TypeScript type check

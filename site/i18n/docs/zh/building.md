@@ -1,7 +1,7 @@
-<!-- source: 07c5b8920a -->
+<!-- source: 32df280bb4 -->
 # 从源码构建
 
-需要 Rust 1.93 或更高版本。构建 Web 包还需要 `wasm32-unknown-unknown` target 和 [wasm-pack](https://github.com/wasm-bindgen/wasm-pack)。运行浏览器测试和对比页面需要 Node.js 20+。
+引擎 crate 支持 Rust 1.93 或更高版本（且 `scripts/check.sh` 需要 `1.93` rustup 工具链以执行 MSRV 检查），而构建包含 `example-egui` 在内的默认工作区需要 Rust 1.95 或更高版本。构建 Web 包还需要 `wasm32-unknown-unknown` target 和 [wasm-pack](https://github.com/wasm-bindgen/wasm-pack)。运行浏览器测试和对比页面需要 Node.js 20+。
 
 ```bash
 git clone https://github.com/0x0077/ferrochart.git
@@ -13,7 +13,7 @@ cargo run -p example-desktop --release
 
 # Web package and demo
 rustup target add wasm32-unknown-unknown
-(cd crates/ferrochart-wasm && wasm-pack build --release --target web)
+scripts/build-npm.sh                   # runs wasm-pack and stages handwritten JS/TS bindings needed by tests/web
 python3 -m http.server 8000            # open http://localhost:8000/examples/web/
 
 # Browser smoke test (Chrome, Firefox, WebKit) and TypeScript type check
