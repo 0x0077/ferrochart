@@ -55,11 +55,11 @@ export function Details({
   const t = m.details;
   const k = kindOf(demo);
   const snippets = ['npm install @ferrochart/core', k.create, k.data, demo.api.join(' · ')];
-  const steps = t.steps.map((s, i) => ({ t: s, c: snippets[i] }));
+  const steps = t.steps.map((s, i) => ({ t: i === 2 && demo.live ? t.stepDataLive : s, c: snippets[i] }));
   const facts = [
     [t.example, demo.id],
     [t.renderer, renderer ?? m.viewer.starting],
-    [t.data, t.dataValue],
+    [t.data, demo.live ? t.dataLiveValue : t.dataValue],
     [t.licence, 'Apache-2.0'],
   ];
 

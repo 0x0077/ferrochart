@@ -121,11 +121,13 @@ export const zh: Messages = {
     close: '关闭详情',
     howTo: '使用方法',
     steps: ['安装软件包', '在 canvas 上创建', '传入你的数据：本页使用网站自带服务器的模拟行情', '使用本示例的 API：完整代码见下方'],
+    stepDataLive: '传入你的数据：本页使用网站自带服务器的 OKX 实时行情',
     apiUsed: '用到的 API',
     example: '示例',
     renderer: '渲染器',
     data: '数据',
     dataValue: '来自本站的模拟行情数据，请替换为你自己的数据源。',
+    dataLiveValue: '来自本站的 OKX 实时行情数据，请替换为你自己的数据源。',
     licence: '许可证',
   },
   docs: {

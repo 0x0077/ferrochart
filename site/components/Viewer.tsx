@@ -71,7 +71,7 @@ const round =
  * on top, the live chart below. Integration code is a drawer over the
  * chart; "All charts" and "Details" are layers.
  */
-export function Viewer({ request, onClosed }: { request: OpenRequest | null; onClosed: () => void }) {
+export function Viewer({ request, onClosed }: { request: OpenRequest | null; onClosed: (closed?: OpenRequest | null) => void }) {
   const { categories, allDemos } = useCatalog();
   const { t, path } = useI18n();
   const catOf = (d: Demo) => categories.find((c) => c.demos.includes(d));
@@ -99,9 +99,17 @@ export function Viewer({ request, onClosed }: { request: OpenRequest | null; onC
   accentRef.current = cat.accent;
   const catRef = useRef(cat);
   catRef.current = cat;
+  const requestRef = useRef(request);
+  requestRef.current = request;
   /** The card the viewer grew out of (hidden meanwhile), and the skip of the opening. */
   const card = useRef<HTMLElement | null>(null);
+  const closingCardRef = useRef<HTMLElement | null>(null);
   const skip = useRef<(() => void) | null>(null);
+  const opSeqRef = useRef(0);
+  const openFrameRef = useRef(0);
+  const shownDemoRef = useRef<Demo | null>(null);
+  const copySeqRef = useRef(0);
+  const copyTimerRef = useRef<number | null>(null);
 
   // The imperative stage, made once.
   useEffect(() => {
@@ -112,11 +120,15 @@ export function Viewer({ request, onClosed }: { request: OpenRequest | null; onC
     stage.current = import('@/lib/stage.js').then((m) => {
       const s: Stage = m.createStage(host.current as HTMLElement, {
         onShown: (d: Demo, r: string) => {
+          if (phaseRef.current === 'hidden' || phaseRef.current === 'closing') return;
+          shownDemoRef.current = d;
           setLive(fmt(t.viewer.live, { r }));
           setRenderer(r);
           site.shown = d.id;
         },
         onError: (d: Demo, message: string) => {
+          if (phaseRef.current === 'hidden' || phaseRef.current === 'closing') return;
+          shownDemoRef.current = null;
           setLive(t.viewer.failed);
           site.errors.push(`${d.id}: ${message}`);
         },
@@ -132,17 +144,34 @@ export function Viewer({ request, onClosed }: { request: OpenRequest | null; onC
     site.ready = true;
     return () => {
       dead = true;
+      opSeqRef.current += 1;
+      if (openFrameRef.current) {
+        cancelAnimationFrame(openFrameRef.current);
+        openFrameRef.current = 0;
+      }
+      skip.current?.();
+      skip.current = null;
       made?.destroy();
     };
   }, []);
 
   const select = useCallback((d: Demo) => {
+    if (phaseRef.current === 'hidden' || phaseRef.current === 'closing') return;
+    const seq = opSeqRef.current;
     const c = catOf(d);
     if (c) setCat(c);
+    if (d === shownDemoRef.current) {
+      skip.current?.();
+      return;
+    }
+    shownDemoRef.current = null;
     setDemo(d);
     setLive(t.viewer.starting);
     skip.current?.();
-    stage.current?.then((s) => s.show(d, 'switch'));
+    stage.current?.then((s) => {
+      if (opSeqRef.current !== seq || phaseRef.current === 'hidden' || phaseRef.current === 'closing') return;
+      s.show(d, 'switch');
+    });
   }, []);
 
   // Test hook: switch to a chart by id.
@@ -156,6 +185,23 @@ export function Viewer({ request, onClosed }: { request: OpenRequest | null; onC
   // Open on request.
   useEffect(() => {
     if (!request) return;
+    opSeqRef.current += 1;
+    if (openFrameRef.current) {
+      cancelAnimationFrame(openFrameRef.current);
+      openFrameRef.current = 0;
+    }
+    skip.current?.();
+    skip.current = null;
+    panel.current?.getAnimations().forEach((a) => a.cancel());
+    if (card.current) {
+      card.current.style.opacity = '';
+      card.current = null;
+    }
+    if (closingCardRef.current) {
+      closingCardRef.current.style.opacity = '';
+      closingCardRef.current = null;
+    }
+    phaseRef.current = 'entering';
     setCat(request.cat);
     setDemo(request.demo);
     setQuery('');
@@ -172,16 +218,26 @@ export function Viewer({ request, onClosed }: { request: OpenRequest | null; onC
   // bring in the rest. Any click, key or wheel skips to the end.
   useEffect(() => {
     if (phase !== 'entering' || !request) return;
+    const seq = opSeqRef.current;
     document.body.classList.add('viewer-open');
     const hero = document.getElementById('hero-art');
     if (hero) hero.dataset.paused = '1';
     const from = request.card;
     const p = panel.current as HTMLDivElement;
-    requestAnimationFrame(() => setPhase('open'));
+    if (openFrameRef.current) cancelAnimationFrame(openFrameRef.current);
+    openFrameRef.current = requestAnimationFrame(() => {
+      openFrameRef.current = 0;
+      if (opSeqRef.current !== seq || phaseRef.current !== 'entering') return;
+      phaseRef.current = 'open';
+      setPhase((cur) => (cur === 'entering' ? 'open' : cur));
+    });
     closeBtn.current?.focus({ preventScroll: true });
     if (motion !== 'grow' || !from) {
       setShell(true);
-      stage.current?.then((s) => s.show(request.demo, 'plain'));
+      stage.current?.then((s) => {
+        if (opSeqRef.current !== seq || phaseRef.current === 'hidden' || phaseRef.current === 'closing') return;
+        s.show(request.demo, 'plain');
+      });
       return;
     }
     let cancelled = false;
@@ -190,7 +246,10 @@ export function Viewer({ request, onClosed }: { request: OpenRequest | null; onC
     card.current = from;
     growth = grow(p, from.getBoundingClientRect(), { duration: GROW_MS });
     from.style.opacity = '0';
-    stage.current?.then((s) => s.show(request.demo, 'intro'));
+    stage.current?.then((s) => {
+      if (opSeqRef.current !== seq || phaseRef.current === 'hidden' || phaseRef.current === 'closing') return;
+      s.show(request.demo, 'intro');
+    });
     const finish = () => {
       if (cancelled) return;
       cancelled = true;
@@ -211,15 +270,17 @@ export function Viewer({ request, onClosed }: { request: OpenRequest | null; onC
     (async () => {
       // The reveal waits for a chart that is still starting.
       await sleep(GROW_MS);
-      if (cancelled) return;
+      if (cancelled || opSeqRef.current !== seq) return;
       const s = await stage.current;
-      if (!s || cancelled) return;
+      if (!s || cancelled || opSeqRef.current !== seq) return;
       const r = s.reveal({ duration: DRAW_MS });
       await Promise.race([r.started, sleep(DRAW_WAIT_MS)]);
-      if (cancelled) return;
-      shellTimer = window.setTimeout(() => setShell(true), DRAW_MS * SHELL_AT);
+      if (cancelled || opSeqRef.current !== seq) return;
+      shellTimer = window.setTimeout(() => {
+        if (!cancelled && opSeqRef.current === seq) setShell(true);
+      }, DRAW_MS * SHELL_AT);
       await r.done;
-      if (!cancelled) {
+      if (!cancelled && opSeqRef.current === seq) {
         cancelled = true;
         setShell(true);
         off();
@@ -237,7 +298,16 @@ export function Viewer({ request, onClosed }: { request: OpenRequest | null; onC
 
   const close = useCallback(() => {
     if (phaseRef.current === 'hidden' || phaseRef.current === 'closing') return;
+    const seq = ++opSeqRef.current;
+    const closingRequest = requestRef.current;
+    if (openFrameRef.current) {
+      cancelAnimationFrame(openFrameRef.current);
+      openFrameRef.current = 0;
+    }
     skip.current?.();
+    skip.current = null;
+    phaseRef.current = 'closing';
+    shownDemoRef.current = null;
     setPhase('closing');
     setShell(false);
     setDetails(false);
@@ -256,22 +326,32 @@ export function Viewer({ request, onClosed }: { request: OpenRequest | null; onC
       if (from) from.style.opacity = '';
       to.style.opacity = '0';
     }
+    closingCardRef.current = back ? to : null;
     const shrunk = back ? shrink(p, to.getBoundingClientRect()).finished.catch(() => {}) : sleep(480);
-    shrunk
-      .then(() => stage.current?.then((s) => s.clear()))
-      .then(() => {
-        if (phaseRef.current !== 'closing') return; // reopened meanwhile
-        p.getAnimations().forEach((a) => a.cancel());
-        if (from) from.style.opacity = '';
-        if (to) to.style.opacity = '';
-        card.current = null;
-        setPhase('hidden');
-        document.body.classList.remove('viewer-open');
-        const hero = document.getElementById('hero-art');
-        if (hero) delete hero.dataset.paused;
-        onClosed();
-      });
-  }, [onClosed]);
+    void (async () => {
+      await shrunk;
+      if (opSeqRef.current !== seq || phaseRef.current !== 'closing' || requestRef.current !== closingRequest) return;
+      const st = stage.current;
+      if (st) {
+        await st.then((s) => {
+          if (opSeqRef.current !== seq || phaseRef.current !== 'closing' || requestRef.current !== closingRequest) return;
+          return s.clear();
+        });
+      }
+      if (opSeqRef.current !== seq || phaseRef.current !== 'closing' || requestRef.current !== closingRequest) return;
+      p.getAnimations().forEach((a) => a.cancel());
+      if (from) from.style.opacity = '';
+      if (to) to.style.opacity = '';
+      card.current = null;
+      closingCardRef.current = null;
+      phaseRef.current = 'hidden';
+      setPhase('hidden');
+      document.body.classList.remove('viewer-open');
+      const hero = document.getElementById('hero-art');
+      if (hero) delete hero.dataset.paused;
+      onClosed(closingRequest);
+    })();
+  }, [onClosed, path]);
 
   // What the list shows: the category by group, or search hits everywhere.
   const q = query.trim().toLowerCase();
@@ -285,6 +365,7 @@ export function Viewer({ request, onClosed }: { request: OpenRequest | null; onC
 
   /** Previous or next: in the search hits, or around the category. */
   const step = useCallback((by: number) => {
+    if (phaseRef.current === 'hidden' || phaseRef.current === 'closing') return;
     const list = q ? flat : cat.demos;
     if (!list.length) return;
     const i = list.indexOf(demo);
@@ -292,8 +373,9 @@ export function Viewer({ request, onClosed }: { request: OpenRequest | null; onC
   }, [q, flat, cat, demo, select]);
 
   useEffect(() => {
-    if (phase === 'hidden') return;
+    if (phase === 'hidden' || phase === 'closing') return;
     const onKey = (e: KeyboardEvent) => {
+      if (phaseRef.current === 'hidden' || phaseRef.current === 'closing') return;
       const t = e.target as HTMLElement | null;
       const typing = t?.tagName === 'INPUT';
       if (e.key === 'Escape') {
@@ -323,14 +405,41 @@ export function Viewer({ request, onClosed }: { request: OpenRequest | null; onC
       ?.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: reducedMotion() ? 'auto' : 'smooth' });
   }, [demo, sections]);
 
+  const isHidden = phase === 'hidden';
+  useEffect(() => {
+    copySeqRef.current += 1;
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+    setCopy(t.viewer.copy);
+    return () => {
+      copySeqRef.current += 1;
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    };
+  }, [demo, isHidden, t.viewer.copy]);
+
   const onCopy = async () => {
+    const seq = ++copySeqRef.current;
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
     try {
       await navigator.clipboard.writeText(source(demo));
+      if (copySeqRef.current !== seq) return;
       setCopy(t.viewer.copied);
     } catch {
+      if (copySeqRef.current !== seq) return;
       setCopy(t.viewer.copyFailed);
     }
-    setTimeout(() => setCopy(t.viewer.copy), 1400);
+    copyTimerRef.current = window.setTimeout(() => {
+      copyTimerRef.current = null;
+      if (copySeqRef.current === seq) setCopy(t.viewer.copy);
+    }, 1400);
   };
 
   const moveChart = useCallback((el: HTMLElement | null) => {

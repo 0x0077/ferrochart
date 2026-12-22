@@ -22,7 +22,7 @@ export function useI18n(): I18n {
   return v;
 }
 
-type Catalog = { categories: Category[]; allDemos: Demo[]; findDemo: (id: string) => Demo | undefined };
+type Catalog = { categories: Category[]; allDemos: Demo[]; findDemo: (id: string) => Demo | undefined; version: number };
 const CatalogContext = createContext<Catalog | null>(null);
 
 /**
@@ -54,7 +54,15 @@ export function CatalogProvider({ text, children }: { text: CatalogText | null; 
       gone = true;
     };
   }, [locale, base]);
-  const value = useMemo(() => ({ ...base, version }), [base, version]);
+  const value = useMemo(
+    () => ({
+      categories: version ? [...base.categories] : base.categories,
+      allDemos: base.allDemos,
+      findDemo: base.findDemo,
+      version,
+    }),
+    [base, version],
+  );
   return <CatalogContext.Provider value={value}>{children}</CatalogContext.Provider>;
 }
 

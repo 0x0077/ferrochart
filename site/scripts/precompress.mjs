@@ -1,11 +1,12 @@
 // Writes .br and .gz next to the text and WebAssembly files of out/, which
 // the Rust server (server/) sends to browsers that accept them, so nothing
 // is compressed per request.
-import { readdir, readFile, writeFile, stat } from 'node:fs/promises';
+import { readdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { brotliCompressSync, gzipSync, constants } from 'node:zlib';
 
-const OUT = new URL('../out/', import.meta.url).pathname;
+const OUT = fileURLToPath(new URL('../out/', import.meta.url));
 
 // Cloudflare Pages compresses responses itself and would serve these as files.
 if (process.env.CF_PAGES) {

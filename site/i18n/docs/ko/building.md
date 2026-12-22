@@ -1,9 +1,11 @@
-<!-- source: 07c5b8920a -->
+<!-- source: 32df280bb4 -->
 # 소스에서 빌드하기
 
-Rust 1.93 이상이 필요합니다. 웹 패키지에는 `wasm32-unknown-unknown` 타깃과
-[wasm-pack](https://github.com/wasm-bindgen/wasm-pack)이, 브라우저 테스트와 비교
-페이지에는 Node.js 20 이상이 필요합니다.
+엔진 크레이트는 Rust 1.93 이상을 지원하며(`scripts/check.sh`의 MSRV 검사에는
+`1.93` rustup 툴체인이 필요합니다), `example-egui`를 포함한 기본 워크스페이스를
+빌드하려면 Rust 1.95 이상이 필요합니다. 웹 패키지에는 `wasm32-unknown-unknown`
+타깃과 [wasm-pack](https://github.com/wasm-bindgen/wasm-pack)이, 브라우저
+테스트와 비교 페이지에는 Node.js 20 이상이 필요합니다.
 
 ```bash
 git clone https://github.com/0x0077/ferrochart.git
@@ -15,7 +17,7 @@ cargo run -p example-desktop --release
 
 # Web package and demo
 rustup target add wasm32-unknown-unknown
-(cd crates/ferrochart-wasm && wasm-pack build --release --target web)
+scripts/build-npm.sh                   # runs wasm-pack and stages handwritten JS/TS bindings needed by tests/web
 python3 -m http.server 8000            # open http://localhost:8000/examples/web/
 
 # Browser smoke test (Chrome, Firefox, WebKit) and TypeScript type check

@@ -129,11 +129,13 @@ export const en = {
       'Give it your data: this page uses a synthetic feed from its own server',
       'Use the API of this example: the full code is below',
     ],
+    stepDataLive: 'Give it your data: this page uses a live OKX feed from its own server',
     apiUsed: 'API used',
     example: 'Example',
     renderer: 'Renderer',
     data: 'Data',
     dataValue: 'Synthetic market data from this site. Replace it with your own source.',
+    dataLiveValue: 'Live OKX market data from this site. Replace it with your own source.',
     licence: 'Licence',
   },
   docs: {
