@@ -67,7 +67,7 @@ rayon = "1"
 ab_glyph = "0.2"
 unicode-segmentation = "1.12"
 tiny-skia = "0.12"
-wgpu = "30"
+wgpu = "31"
 bytemuck = { version = "1", features = ["derive"] }
 raw-window-handle = "0.6"
 winit = "0.30"
