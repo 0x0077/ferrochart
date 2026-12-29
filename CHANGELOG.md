@@ -7,6 +7,43 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-29
+
+Engine, rendering, memory and WebAssembly load-time optimizations across charts,
+order flow and scientific plots.
+
+### Added
+
+- **Ultra-light WebGPU-only WASM bundle.** `@ferrochart/core/webgpu` ships a
+  WebGPU-only build (`ferrochart_wasm_webgpu_bg.wasm`, ~1.17 MB raw / 510 KB
+  gzip / 411 KB brotli) that omits the WebGL2 shader translation stack, while
+  the default entry continues to ship full WebGL2 fallback (~2.86 MB raw).
+- **Compact OHLC storage and sliding-window retention.** Opt-in
+  `StorageMode::Compact` stores level-0 OHLCV columns as `f32` with directed
+  rounding on `high`/`low` (~33 B/bar vs ~58 B/bar), and
+  `ChartOptions::max_bars` caps the number of retained bars while keeping
+  logical indices of retained bars stable. Exposed in JavaScript as
+  `storageMode: 'full' | 'compact'` and `maxBars` on `FerroChart.create`.
+- **GPU-resident scatter marks.** `DrawCmd::Scatter` keeps scatter point
+  buffers on the GPU and transforms them via affine matrices during pan and
+  zoom, with a 4-ary min/max `LineLod` index pyramid for large line and area
+  plots.
+
+### Changed
+
+- **Order flow heatmap & footprint performance.** Single-channel `SparseGrid`
+  for heatmaps (-33% cell RAM), incremental 16-column coarse heatmap LOD when
+  zoomed out, hinted linear time-index lookups (`DrawingCtx::x_of_hinted`), and
+  single-encoder GPU compute + render submission (`GpuSeries::prepare_in_encoder`).
+- **Renderer memory & frame-time reductions.** Lazy 1×1 initial allocation for
+  the icon atlas and color glyph atlas, smaller initial monochrome glyph atlas
+  with on-demand growth, 64-chunk LRU eviction for series GPU buffers, globally
+  cached bundled font parsing, overlay-only fast path for cursor/hover redraws,
+  smart single-pass bypass for `LayerCache`, and pipeline/uniform/scissor state
+  deduplication.
+- `ChartOptions` has two new fields (`storage_mode` and `max_bars`): Rust
+  struct literals without `..ChartOptions::default()` need them.
+
 ## [0.8.0] - 2026-12-04
 
 More trading tools, in `@ferrochart/core/trading` and

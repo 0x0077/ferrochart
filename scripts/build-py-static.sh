@@ -8,7 +8,12 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 . scripts/release-env.sh
-(cd crates/ferrochart-wasm && wasm-pack build --release --target web)
+(
+    cd crates/ferrochart-wasm
+    CARGO_PROFILE_RELEASE_OPT_LEVEL=z \
+    CARGO_PROFILE_RELEASE_PANIC=abort \
+    wasm-pack build --release --target web
+)
 
 pkg=crates/ferrochart-wasm/pkg
 static=crates/ferrochart-py/python/ferrochart/static

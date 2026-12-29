@@ -1,4 +1,4 @@
-<!-- source: 7bcecdc922 -->
+<!-- source: ff2482f7bc -->
 # 데스크톱 (Rust + winit)
 
 `ferrochart-winit`는 창을 열고, wgpu로 렌더링하며, 마우스·트랙패드·키보드 입력을
@@ -6,8 +6,8 @@
 
 ```toml
 [dependencies]
-ferrochart-core = "0.8"
-ferrochart-winit = "0.8"
+ferrochart-core = "0.9"
+ferrochart-winit = "0.9"
 ```
 
 ## 데이터가 있는 창

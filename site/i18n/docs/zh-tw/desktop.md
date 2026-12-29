@@ -1,12 +1,12 @@
-<!-- source: 7bcecdc922 -->
+<!-- source: ff2482f7bc -->
 # 桌面（Rust + winit）
 
 `ferrochart-winit` 會開啟視窗、以 wgpu 渲染，並處理滑鼠、觸控板與鍵盤輸入。你提供一個 `Chart`，也可以選擇性地提供回呼。
 
 ```toml
 [dependencies]
-ferrochart-core = "0.8"
-ferrochart-winit = "0.8"
+ferrochart-core = "0.9"
+ferrochart-winit = "0.9"
 ```
 
 ## 帶有資料的視窗

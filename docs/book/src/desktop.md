@@ -5,8 +5,8 @@ trackpad and keyboard input. You give it a `Chart` and, optionally, callbacks.
 
 ```toml
 [dependencies]
-ferrochart-core = "0.8"
-ferrochart-winit = "0.8"
+ferrochart-core = "0.9"
+ferrochart-winit = "0.9"
 ```
 
 ## A window with data
