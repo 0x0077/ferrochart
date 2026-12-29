@@ -14,6 +14,8 @@ const WASM_VERSION = process.env.NEXT_PUBLIC_WASM_VERSION ?? '';
 const versioned = (file) => `/wasm/${file}${WASM_VERSION ? `?v=${WASM_VERSION}` : ''}`;
 const ENGINE_URL = versioned('ferrochart_wasm.js');
 const WASM_URL = versioned('ferrochart_wasm_bg.wasm');
+const WEBGPU_ENGINE_URL = versioned('ferrochart_wasm_webgpu.js');
+const WEBGPU_WASM_URL = versioned('ferrochart_wasm_webgpu_bg.wasm');
 /** `@ferrochart/core/trading` and `/trading-trigger`: the functions of each,
  * loaded for the examples that use them. */
 const TRADING_MODULES = [
@@ -23,24 +25,68 @@ const TRADING_MODULES = [
 ];
 const TRADING = TRADING_MODULES.flatMap(([, names]) => names);
 
+let bootedWebGpu = null;
+let bootedFull = null;
 let booted = null;
+
+/** `?renderer=webgl2` forces a backend (for testing). */
+const forcedRenderer = () => new URLSearchParams(location.search).get('renderer');
+
+function loadBundle(engineUrl, wasmUrl) {
+  const wasmResp = fetch(wasmUrl);
+  return import(/* webpackIgnore: true */ /* turbopackIgnore: true */ engineUrl)
+    .then(async (m) => {
+      await m.default({ module_or_path: wasmResp });
+      return m;
+    });
+}
+
+function bootFull() {
+  bootedFull ??= loadBundle(ENGINE_URL, WASM_URL).catch((e) => {
+    bootedFull = null;
+    throw e;
+  });
+  return bootedFull;
+}
 
 /**
  * Loads the WebAssembly module once; resolves to its exports. Loaded at run
  * time, not bundled: the engine is a prebuilt file next to the site.
+ *
+ * Uses the ultra-light WebGPU-only bundle when WebGPU is available and not
+ * overridden by `?renderer=webgl2`, falling back transparently to the full
+ * WebGL2+WebGPU bundle when WebGPU has no usable adapter.
  */
-export function boot() {
-  booted ??= import(/* webpackIgnore: true */ /* turbopackIgnore: true */ ENGINE_URL).then(async (m) => {
-    await m.default({ module_or_path: WASM_URL });
-    return m;
+export function boot({ full = false } = {}) {
+  if (full) return bootFull();
+  booted ??= (async () => {
+    const wantWebGpu =
+      typeof navigator !== 'undefined' &&
+      'gpu' in navigator &&
+      forcedRenderer() !== 'webgl2';
+    if (!wantWebGpu) return bootFull();
+    // Probe adapter availability in parallel with fetching the lightweight
+    // WebGPU-only bundle so WebGPU browsers pay zero extra latency.
+    const adapterPromise = navigator.gpu.requestAdapter().then((a) => !!a, () => false);
+    const webgpuPromise = (bootedWebGpu ??= loadBundle(WEBGPU_ENGINE_URL, WEBGPU_WASM_URL).catch((e) => {
+      bootedWebGpu = null;
+      throw e;
+    }));
+    const hasAdapter = await adapterPromise;
+    if (!hasAdapter) return bootFull();
+    try {
+      return await webgpuPromise;
+    } catch {
+      return bootFull();
+    }
+  })().catch((e) => {
+    booted = null;
+    throw e;
   });
   return booted;
 }
 
 const AsyncFunction = (async () => {}).constructor;
-
-/** `?renderer=webgl2` forces a backend (for testing). */
-const forcedRenderer = () => new URLSearchParams(location.search).get('renderer');
 
 // Creating or destroying GPU devices back to back, or one while another is
 // being created (switching charts quickly), can wedge Chrome's GPU
@@ -132,28 +178,53 @@ const MAIN_SHARE = 72;
  */
 export async function run(demo, canvas, { onCreate } = {}) {
   prefetch(demo.code);
-  const { FerroChart, FerroPlot } = await boot();
-  const trading = {};
-  for (const [url, names] of TRADING_MODULES) {
-    if (names.some((n) => demo.code.includes(n))) Object.assign(trading, await import(/* webpackIgnore: true */ /* turbopackIgnore: true */ url));
-  }
+  const tradingImports = TRADING_MODULES
+    .filter(([, names]) => names.some((n) => demo.code.includes(n)))
+    .map(([url]) => import(/* webpackIgnore: true */ /* turbopackIgnore: true */ url));
   const forced = forcedRenderer();
+  const [initialModule, ...loadedTrading] = await Promise.all([
+    boot({ full: forced === 'webgl2' }),
+    ...tradingImports,
+  ]);
+  let activeModule = initialModule;
+  let activeIsFull = forced === 'webgl2' || (bootedFull !== null && initialModule === (await bootedFull.catch(() => null)));
+  const trading = Object.assign({}, ...loadedTrading);
   const made = [];
-  const gated = (Engine) => ({
+  const ensureFull = async () => {
+    if (!activeIsFull) {
+      activeModule = await boot({ full: true });
+      activeIsFull = true;
+    }
+  };
+  const createWithFallback = async (kind, method, invoke) => {
+    if (forced === 'webgl2') await ensureFull();
+    try {
+      return await invoke(activeModule[kind][method].bind(activeModule[kind]));
+    } catch (err) {
+      if (forced === 'webgpu' || activeIsFull) throw err;
+      await ensureFull();
+      return await invoke(activeModule[kind][method].bind(activeModule[kind]));
+    }
+  };
+  const gated = (kind) => ({
     create: (c, o) => gpuSlot(async () => {
       // The site's charts sit in scrolling panels: vertical swipes scroll
       // the page on phones (an example may still set its own touchScroll).
       const opts = { touchScroll: 'page', ...o };
-      const obj = await Engine.create(c, forced ? { ...opts, renderer: forced } : opts);
+      const finalOpts = forced ? { ...opts, renderer: forced } : opts;
+      if (finalOpts.renderer === 'webgl2') await ensureFull();
+      const obj = await createWithFallback(kind, 'create', (fn) => fn(c, finalOpts));
       made.push(obj);
       onCreate?.(obj);
       return obj;
     }),
     // Pools (FerroChart.createPool): one device for many small charts. The
     // pool is freed with the example (destroying it destroys its charts).
-    ...(Engine.createPool && {
+    ...(activeModule[kind].createPool && {
       createPool: (o) => gpuSlot(async () => {
-        const pool = await Engine.createPool(forced ? { ...o, renderer: forced } : o);
+        const finalOpts = forced ? { ...o, renderer: forced } : o;
+        if (finalOpts?.renderer === 'webgl2') await ensureFull();
+        const pool = await createWithFallback(kind, 'createPool', (fn) => fn(finalOpts));
         made.push(pool);
         return pool;
       }),
@@ -176,11 +247,11 @@ export async function run(demo, canvas, { onCreate } = {}) {
     `${demo.code}\nreturn typeof stop === 'function' && stop !== globalThis.stop ? stop : null;`,
   );
   try {
-    const stop = await fn(gated(FerroChart), gated(FerroPlot), canvas, side, apiFetch, ApiSocket, ...TRADING.map((n) => trading[n]));
+    const stop = await fn(gated('FerroChart'), gated('FerroPlot'), canvas, side, apiFetch, ApiSocket, ...TRADING.map((n) => trading[n]));
     // What the example made, by class (a variable named `chart` could also
     // be an element with that id).
-    const chart = made.find((x) => x instanceof FerroChart) ?? null;
-    const plot = made.find((x) => x instanceof FerroPlot) ?? null;
+    const chart = made.find((x) => x instanceof activeModule.FerroChart) ?? null;
+    const plot = made.find((x) => x instanceof activeModule.FerroPlot) ?? null;
     if (!chart && !plot) throw new Error('the example creates neither a chart nor a plot');
     return { chart, plot, view: chart ?? plot, side, stop };
   } catch (e) {

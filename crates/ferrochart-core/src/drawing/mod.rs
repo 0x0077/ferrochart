@@ -369,6 +369,23 @@ impl DrawingCtx<'_> {
         x.is_finite().then_some(x as f32)
     }
 
+    /// Like [`x_of`](Self::x_of), using a monotonic cursor `hint` into the
+    /// time index to avoid binary searches when mapping sorted timestamps.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// // Pass `&mut 0` on the first timestamp; subsequent increasing timestamps
+    /// // advance the cursor in O(1) amortized time.
+    /// let mut hint = 0usize;
+    /// let _ = &mut hint;
+    /// ```
+    pub fn x_of_hinted(&self, time: Timestamp, hint: &mut usize) -> Option<f32> {
+        let i = index_of_time_hinted(self.index, time, hint)?;
+        let x = f64::from(self.plot.x) + self.time_scale.index_to_x_f64(i);
+        x.is_finite().then_some(x as f32)
+    }
+
     /// y of `price`; `None` if it has none (e.g. ≤ 0 on a log scale).
     pub fn y_of(&self, price: f64) -> Option<f32> {
         let (top, h) = (f64::from(self.plot.y), f64::from(self.plot.h));
@@ -732,6 +749,52 @@ pub(crate) fn index_of_time(index: &TimeIndex, time: Timestamp) -> Option<f64> {
         return Some(j as f64);
     }
     let tp = index.time_at(j - 1)?;
+    Some((j - 1) as f64 + (time - tp) as f64 / (tj - tp) as f64)
+}
+
+/// Like [`index_of_time`], using a monotonic cursor `hint` into `index.times()`
+/// to avoid binary searches when scanning sorted timestamps.
+pub(crate) fn index_of_time_hinted(
+    index: &TimeIndex,
+    time: Timestamp,
+    hint: &mut usize,
+) -> Option<f64> {
+    let times = index.times();
+    let n = times.len();
+    if n == 0 {
+        return None;
+    }
+    let first = index.first_index();
+    let last = first + (n as i64 - 1);
+    let (t0, t1) = (times[0], times[n - 1]);
+    if time > t1 {
+        *hint = n - 1;
+        return Some(last as f64 + (time - t1) as f64 / step(index, true));
+    }
+    if time < t0 {
+        *hint = 0;
+        return Some(first as f64 - (t0 - time) as f64 / step(index, false));
+    }
+    let mut k = (*hint).min(n - 1);
+    if times[k] < time {
+        // Linear advance for nearby timestamps; binary search if far ahead.
+        let limit = (k + 8).min(n);
+        while k < limit && times[k] < time {
+            k += 1;
+        }
+        if k < n && times[k] < time {
+            k += times[k..].partition_point(|&t| t < time);
+        }
+    } else if k > 0 && times[k - 1] >= time {
+        k = times[..k].partition_point(|&t| t < time);
+    }
+    *hint = k;
+    let tj = times[k];
+    let j = first + k as i64;
+    if tj == time {
+        return Some(j as f64);
+    }
+    let tp = times[k - 1];
     Some((j - 1) as f64 + (time - tp) as f64 / (tj - tp) as f64)
 }
 

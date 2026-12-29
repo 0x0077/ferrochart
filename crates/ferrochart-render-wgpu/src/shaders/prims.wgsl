@@ -5,10 +5,14 @@
 // the CPU backend's rasterization; only slanted or dashed lines are
 // anti-aliased.
 
-// The first 16 bytes of the per-draw uniform (`DrawUniform`). Uniform structs
+// The first 32 bytes of the per-draw uniform (`DrawUniform`). Uniform structs
 // must be a multiple of 16 bytes on WebGL2.
 struct Globals {
     viewport: vec2<f32>,
+    x_scale: f32,
+    x_offset: f32,
+    y_scale: f32,
+    y_offset: f32,
     _pad: vec2<f32>,
 }
 
@@ -137,6 +141,32 @@ fn vs_icon(@builtin(vertex_index) vi: u32, @location(0) center: vec2<f32>,
            @location(3) color: vec4<f32>) -> IconOut {
     // One pixel of fringe; covers the same pixels as the CPU backend's box.
     let reach = size * 0.5 + 1.0;
+    let lo = floor(center - vec2<f32>(reach));
+    let hi = ceil(center + vec2<f32>(reach));
+    var out: IconOut;
+    out.pos = to_clip(lo + CORNERS[vi] * (hi - lo));
+    out.color = color;
+    out.shape = vec4<f32>(center, size, f32(icon));
+    return out;
+}
+
+@vertex
+fn vs_scatter(@builtin(vertex_index) vi: u32, @location(0) rel: vec2<f32>,
+              @location(1) size: f32, @location(2) icon: u32,
+              @location(3) color: vec4<f32>) -> IconOut {
+    let center = vec2<f32>(
+        clamp(rel.x * g.x_scale + g.x_offset, -1.0e7, 1.0e7),
+        clamp(rel.y * g.y_scale + g.y_offset, -1.0e7, 1.0e7),
+    );
+    let reach = size * 0.5 + 1.0;
+    if center.x + reach < 0.0 || center.x - reach > g.viewport.x
+        || center.y + reach < 0.0 || center.y - reach > g.viewport.y {
+        var out: IconOut;
+        out.pos = vec4<f32>(2.0, 2.0, 0.0, 1.0);
+        out.color = vec4<f32>(0.0);
+        out.shape = vec4<f32>(0.0);
+        return out;
+    }
     let lo = floor(center - vec2<f32>(reach));
     let hi = ceil(center + vec2<f32>(reach));
     var out: IconOut;

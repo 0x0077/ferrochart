@@ -26,6 +26,9 @@ const VALUE_STRIDE: u64 = 4;
 /// Bytes of a per-point color buffer (`[r, g, b, a]` per element).
 pub(crate) const COLOR_BYTES: u64 = VALUE_STRIDE * SLOTS as u64;
 
+/// Maximum chunks retained on the GPU per series before LRU eviction (~5 MB).
+pub(crate) const MAX_CHUNKS_PER_SERIES: usize = 64;
+
 /// The vertex buffers of one chunk.
 pub(crate) struct Chunk {
     /// `[open, high, low, close]` relative to `chunk_ref` (linear).
@@ -40,6 +43,8 @@ pub(crate) struct Chunk {
     pub(crate) reference: f64,
     /// Elements (level space) that must be rewritten before drawing.
     dirty: Option<(i64, i64)>,
+    /// Frame sequence number when this chunk was last prepared.
+    last_used: u64,
 }
 
 /// Per-series GPU state.
@@ -150,12 +155,17 @@ impl SeriesGpu {
         colors: PointColors<'_>,
         c: i64,
         need_log: bool,
+        frame_seq: u64,
     ) -> Option<&Chunk> {
         let level = view.level;
         let cs = chunk_start(level, c);
         let key = (level, c);
         let chunk = match self.chunks.entry(key) {
-            Entry::Occupied(o) => o.into_mut(),
+            Entry::Occupied(o) => {
+                let chunk = o.into_mut();
+                chunk.last_used = frame_seq;
+                chunk
+            }
             Entry::Vacant(slot) => {
                 let reference = initial_chunk_ref(view, c)?;
                 let make = |label, stride| {
@@ -176,6 +186,7 @@ impl SeriesGpu {
                         .then(|| make("ferrochart color chunk", VALUE_STRIDE)),
                     reference,
                     dirty: Some((cs, cs + SLOTS)),
+                    last_used: frame_seq,
                 };
                 self.levels |= 1 << level;
                 slot.insert(chunk)
@@ -194,6 +205,32 @@ impl SeriesGpu {
             write_range(queue, scratch, chunk, view, colors, cs, a, b);
         }
         Some(chunk)
+    }
+
+    /// Evicts least-recently-used chunks not drawn in `current_frame` when the
+    /// series exceeds [`MAX_CHUNKS_PER_SERIES`], preventing unbounded VRAM
+    /// growth when panning across multi-million-bar datasets.
+    pub(crate) fn evict_unused(&mut self, current_frame: u64) {
+        if self.chunks.len() <= MAX_CHUNKS_PER_SERIES {
+            return;
+        }
+        while self.chunks.len() > MAX_CHUNKS_PER_SERIES {
+            let oldest = self
+                .chunks
+                .iter()
+                .filter(|(_, c)| c.last_used != current_frame)
+                .min_by_key(|(_, c)| c.last_used)
+                .map(|(&k, _)| k);
+            let Some(key) = oldest else {
+                break;
+            };
+            self.chunks.remove(&key);
+        }
+        let mut levels = 0_u64;
+        for &(level, _) in self.chunks.keys() {
+            levels |= 1 << level;
+        }
+        self.levels = levels;
     }
 
     /// Number of chunks on the GPU.
@@ -219,43 +256,129 @@ fn write_range(
     a: i64,
     b: i64,
 ) {
+    use ferrochart_core::data::Column;
+
+    let count = usize::try_from(b - a).unwrap_or(0);
     scratch.ohlc.clear();
+    scratch.ohlc.reserve(count);
+    let has_ln = chunk.ln.is_some();
     scratch.ln.clear();
+    if has_ln {
+        scratch.ln.reserve(count);
+    }
+    let has_vol = chunk.volume.is_some();
     scratch.volume.clear();
+    if has_vol {
+        scratch.volume.reserve(count);
+    }
+    let has_colors = chunk.colors.is_some();
     scratch.colors.clear();
+    if has_colors {
+        scratch.colors.reserve(count);
+    }
+
     let (lin, lg) = (linear(), log());
-    for j in a..b {
-        let ohlc = (|| {
-            Some([
-                view.open.at(view.first, j)?,
-                view.high.at(view.first, j)?,
-                view.low.at(view.first, j)?,
-                view.close.at(view.first, j)?,
-            ])
-        })();
-        // Elements outside the data are gaps (a line's last element reads the
-        // next one); `ohlc_rel` stores non-finite values as `GAP`.
-        let o = ohlc.unwrap_or([f64::NAN; 4]);
-        scratch.ohlc.push(ohlc_rel(&lin, o, chunk.reference));
-        if chunk.ln.is_some() {
-            scratch.ln.push(ohlc_rel(&lg, o, chunk.reference));
+    let first = view.first;
+    let end = view.end();
+    let reference = chunk.reference;
+
+    // Hoist the F64/F32 column dispatch out of the 4096-element inner loop.
+    match (view.open, view.high, view.low, view.close) {
+        (Column::F64(os), Column::F64(hs), Column::F64(ls), Column::F64(cs_col)) => {
+            for j in a..b {
+                let o = if j >= first && j < end {
+                    let p = (j - first) as usize;
+                    [os[p], hs[p], ls[p], cs_col[p]]
+                } else {
+                    [f64::NAN; 4]
+                };
+                scratch.ohlc.push(ohlc_rel(&lin, o, reference));
+                if has_ln {
+                    scratch.ln.push(ohlc_rel(&lg, o, reference));
+                }
+            }
         }
-        if chunk.colors.is_some() {
-            let c = colors
-                .and_then(|(first, all)| all.get(usize::try_from(j - first).ok()?))
-                .copied()
-                .unwrap_or(0);
-            // 0xRRGGBBAA -> [r, g, b, a]; alpha 0 selects the series color.
-            scratch.colors.push(c.to_be_bytes());
+        (Column::F32(os), Column::F32(hs), Column::F32(ls), Column::F32(cs_col)) => {
+            for j in a..b {
+                let o = if j >= first && j < end {
+                    let p = (j - first) as usize;
+                    [
+                        f64::from(os[p]),
+                        f64::from(hs[p]),
+                        f64::from(ls[p]),
+                        f64::from(cs_col[p]),
+                    ]
+                } else {
+                    [f64::NAN; 4]
+                };
+                scratch.ohlc.push(ohlc_rel(&lin, o, reference));
+                if has_ln {
+                    scratch.ln.push(ohlc_rel(&lg, o, reference));
+                }
+            }
         }
-        if chunk.volume.is_some() {
-            let v = view
-                .volume
-                .and_then(|col| col.at(view.first, j))
-                .unwrap_or(0.0);
-            scratch.volume.push(v_rel(&lin, v, 0.0));
+        _ => {
+            for j in a..b {
+                let o = (|| {
+                    Some([
+                        view.open.at(first, j)?,
+                        view.high.at(first, j)?,
+                        view.low.at(first, j)?,
+                        view.close.at(first, j)?,
+                    ])
+                })()
+                .unwrap_or([f64::NAN; 4]);
+                scratch.ohlc.push(ohlc_rel(&lin, o, reference));
+                if has_ln {
+                    scratch.ln.push(ohlc_rel(&lg, o, reference));
+                }
+            }
         }
     }
+
+    if has_colors {
+        if let Some((c_first, all)) = colors {
+            let c_end = c_first + i64::try_from(all.len()).unwrap_or(i64::MAX);
+            for j in a..b {
+                let c = if j >= c_first && j < c_end {
+                    all[(j - c_first) as usize]
+                } else {
+                    0
+                };
+                // 0xRRGGBBAA -> [r, g, b, a]; alpha 0 selects the series color.
+                scratch.colors.push(c.to_be_bytes());
+            }
+        } else {
+            scratch.colors.resize(count, [0; 4]);
+        }
+    }
+
+    if has_vol {
+        match view.volume {
+            Some(Column::F64(vs)) => {
+                for j in a..b {
+                    let v = if j >= first && j < end {
+                        vs[(j - first) as usize]
+                    } else {
+                        0.0
+                    };
+                    scratch.volume.push(v_rel(&lin, v, 0.0));
+                }
+            }
+            Some(Column::F32(vs)) => {
+                for j in a..b {
+                    let v = if j >= first && j < end {
+                        f64::from(vs[(j - first) as usize])
+                    } else {
+                        0.0
+                    };
+                    scratch.volume.push(v_rel(&lin, v, 0.0));
+                }
+            }
+            None => scratch.volume.resize(count, 0.0),
+        }
+    }
+
     let local = u64::try_from(a - cs).unwrap_or(0);
     queue.write_buffer(
         &chunk.ohlc,

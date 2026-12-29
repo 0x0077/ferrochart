@@ -17,7 +17,7 @@ use ferrochart_core::error::{Error, Result};
 use ferrochart_core::geom::{RectPx, Rgba};
 use ferrochart_core::plugin::{AxisMode, CustomSeries, SeriesCtx};
 
-use crate::grid::{Combine, SparseGrid};
+use crate::grid::{COARSE_BLOCK, Combine, SparseGrid};
 use crate::levels::PriceLevels;
 use crate::trades::TickColumns;
 
@@ -189,11 +189,9 @@ pub(crate) struct Layout {
     pub(crate) y0: i32,
     pub(crate) w: u32,
     pub(crate) h: u32,
-    /// Column of `col_px[0]`.
-    pub(crate) first: usize,
-    /// Per column: pixel columns `[p0, p1)` from the plot's left (empty
-    /// when off the plot).
-    pub(crate) col_px: Vec<[u32; 2]>,
+    /// Per visible draw item: `[col_id, p0, p1)` where `col_id < raw_cols` is
+    /// a raw column and `col_id >= raw_cols` is a coarse 16-column LOD block.
+    pub(crate) items: Vec<[u32; 3]>,
     /// Level of `level_band[0]`.
     pub(crate) level_lo: i32,
     /// Per level from `level_lo`: its band, or -1 when it has no pixel row.
@@ -246,6 +244,8 @@ pub struct Heatmap {
     layout: RefCell<Layout>,
     /// Portable path: band × pixel column maxima.
     scratch: RefCell<Vec<f32>>,
+    /// Portable path: per-band `[min_x, max_x)` written in `scratch`.
+    band_span: RefCell<Vec<(usize, usize)>>,
     auto: Cell<Option<(AutoKey, f32)>>,
 }
 
@@ -278,10 +278,11 @@ impl Heatmap {
         check_display(opts.range)?;
         Ok(Self {
             opts,
-            grid: SparseGrid::new(levels),
+            grid: SparseGrid::new_single(levels),
             version: 0,
             layout: RefCell::new(Layout::default()),
             scratch: RefCell::new(Vec::new()),
+            band_span: RefCell::new(Vec::new()),
             auto: Cell::new(None),
         })
     }
@@ -355,6 +356,30 @@ impl Heatmap {
         Ok(opened)
     }
 
+    fn push_trade_deferred(&mut self, time: Timestamp, price: f64, size: f64) -> Result<()> {
+        if self.opts.source != HeatmapSource::Trades {
+            return Err(Error::InvalidArgument("the heatmap takes depth snapshots"));
+        }
+        if !(size.is_finite() && size >= 0.0) {
+            return Err(Error::InvalidArgument(
+                "trade sizes must be finite and non-negative",
+            ));
+        }
+        let level = self
+            .grid
+            .price_levels()
+            .level(price)
+            .ok_or(Error::InvalidArgument("trade prices must be finite"))?;
+        let col = self.check_column(time)?;
+        if size == 0.0 {
+            return Ok(());
+        }
+        self.grid
+            .add_deferred(col, level, size as f32, 0.0, Combine::Sum)?;
+        self.version = self.version.wrapping_add(1);
+        Ok(())
+    }
+
     /// Adds an order book snapshot to a depth heatmap; returns whether it
     /// opened a column. Within a column each level keeps its largest size.
     ///
@@ -384,7 +409,13 @@ impl Heatmap {
                 Some((l, sum)) if l == level => run = Some((l, sum + size)),
                 _ => {
                     if let Some((l, sum)) = run {
-                        opened |= self.grid.add(col, l, sum as f32, 0.0, Combine::Max)?;
+                        let res = self
+                            .grid
+                            .add_deferred(col, l, sum as f32, 0.0, Combine::Max);
+                        if res.is_err() {
+                            self.grid.finish_batch();
+                        }
+                        opened |= res?;
                         self.version = self.version.wrapping_add(1);
                     }
                     run = Some((level, size));
@@ -392,9 +423,16 @@ impl Heatmap {
             }
         }
         if let Some((l, sum)) = run {
-            opened |= self.grid.add(col, l, sum as f32, 0.0, Combine::Max)?;
+            let res = self
+                .grid
+                .add_deferred(col, l, sum as f32, 0.0, Combine::Max);
+            if res.is_err() {
+                self.grid.finish_batch();
+            }
+            opened |= res?;
             self.version = self.version.wrapping_add(1);
         }
+        self.grid.finish_batch();
         Ok(opened)
     }
 
@@ -412,7 +450,7 @@ impl Heatmap {
     /// Fills `l` for points `from..to`.
     fn compute_layout(&self, ctx: &SeriesCtx<'_>, from: usize, to: usize, l: &mut Layout) {
         l.valid = false;
-        l.col_px.clear();
+        l.items.clear();
         l.level_band.clear();
         l.row_band.clear();
         l.band_rows.clear();
@@ -466,40 +504,97 @@ impl Heatmap {
         }
 
         // Columns: from the column's start to its end, at least one pixel.
-        // x of a time plus the series' shift (constant in pixels); a column
-        // that starts where the previous one ended reuses its end.
+        // Uses monotonic cursor lookup (`x_of_hinted`) instead of O(log n)
+        // binary search per column, and collapses completed 16-column blocks
+        // that map entirely into a single pixel column into one coarse LOD item.
         let times = self.grid.times();
         let period = self.opts.column_ms;
-        l.first = from;
-        let clip = |p: i64| p.clamp(0, i64::from(w)) as u32;
+        let raw_cols = self.grid.columns();
+        let coarse_blocks = self.grid.coarse_blocks();
+        let wi = i64::from(w);
+        let clip = |p: i64| p.clamp(0, wi) as u32;
         let shift = match (times.get(from), ctx.x_of_point(from)) {
             (Some(&t), Some(x)) => c.x_of(t).map_or(0.0, |a| x - a),
             _ => 0.0,
         };
-        let x_at = |t: Timestamp| c.x_of(t).map(|x| x + shift);
+        let mut hint = 0_usize;
+        let use_coarse = coarse_blocks > 0 && to.saturating_sub(from) >= 2 * w.max(1) as usize;
         let mut prev_end: Option<(Timestamp, Option<f32>)> = None;
-        for i in from..to {
-            let px = match times.get(i) {
-                Some(&t) => {
-                    let xl = match prev_end {
-                        Some((end, x)) if end == t => x,
-                        _ => x_at(t),
-                    };
-                    let end = t.saturating_add(period);
-                    let xr = x_at(end);
-                    prev_end = Some((end, xr));
-                    match (xl, xr) {
-                        (Some(xl), Some(xr)) => {
-                            let p0 = (xl.round() - x0) as i64;
-                            let p1 = ((xr.round() - x0) as i64).max(p0 + 1);
-                            [clip(p0), clip(p1)]
-                        }
-                        _ => [0, 0],
+        let mut i = from;
+        while i < to {
+            if use_coarse
+                && i.is_multiple_of(COARSE_BLOCK)
+                && i + COARSE_BLOCK <= to
+                && (i / COARSE_BLOCK) < coarse_blocks
+            {
+                let b = i / COARSE_BLOCK;
+                let t_first = times[i];
+                let t_last_end = times[i + COARSE_BLOCK - 1].saturating_add(period);
+                let xl = match prev_end {
+                    Some((end, x)) if end == t_first => x,
+                    _ => c.x_of_hinted(t_first, &mut hint).map(|x| x + shift),
+                };
+                let xr = c.x_of_hinted(t_last_end, &mut hint).map(|x| x + shift);
+                if let (Some(xl), Some(xr)) = (xl, xr) {
+                    let p_first = (xl.round() - x0) as i64;
+                    let p_last = (xr.round() - x0) as i64;
+                    if p_last < 0 || p_first >= wi {
+                        // Entire 16-column block is off-screen.
+                        prev_end = Some((t_last_end, Some(xr)));
+                        i += COARSE_BLOCK;
+                        continue;
+                    }
+                    if p_first == p_last && p_first >= 0 && p_first < wi {
+                        // Every column in this 16-column block falls inside the
+                        // exact same pixel `[p_first, p_first + 1)`.
+                        let p0 = p_first as u32;
+                        l.items.push([(raw_cols + b) as u32, p0, p0 + 1]);
+                        prev_end = Some((t_last_end, Some(xr)));
+                        i += COARSE_BLOCK;
+                        continue;
                     }
                 }
-                None => [0, 0],
-            };
-            l.col_px.push(px);
+                // Straddles a pixel boundary: fall through to raw columns for this block.
+                let block_end = i + COARSE_BLOCK;
+                while i < block_end {
+                    let t = times[i];
+                    let xl = match prev_end {
+                        Some((end, x)) if end == t => x,
+                        _ => c.x_of_hinted(t, &mut hint).map(|x| x + shift),
+                    };
+                    let end = t.saturating_add(period);
+                    let xr = c.x_of_hinted(end, &mut hint).map(|x| x + shift);
+                    prev_end = Some((end, xr));
+                    if let (Some(xl), Some(xr)) = (xl, xr) {
+                        let p0 = (xl.round() - x0) as i64;
+                        let p1 = ((xr.round() - x0) as i64).max(p0 + 1);
+                        let (cp0, cp1) = (clip(p0), clip(p1));
+                        if cp0 < cp1 {
+                            l.items.push([i as u32, cp0, cp1]);
+                        }
+                    }
+                    i += 1;
+                }
+                continue;
+            }
+            if let Some(&t) = times.get(i) {
+                let xl = match prev_end {
+                    Some((end, x)) if end == t => x,
+                    _ => c.x_of_hinted(t, &mut hint).map(|x| x + shift),
+                };
+                let end = t.saturating_add(period);
+                let xr = c.x_of_hinted(end, &mut hint).map(|x| x + shift);
+                prev_end = Some((end, xr));
+                if let (Some(xl), Some(xr)) = (xl, xr) {
+                    let p0 = (xl.round() - x0) as i64;
+                    let p1 = ((xr.round() - x0) as i64).max(p0 + 1);
+                    let (cp0, cp1) = (clip(p0), clip(p1));
+                    if cp0 < cp1 {
+                        l.items.push([i as u32, cp0, cp1]);
+                    }
+                }
+            }
+            i += 1;
         }
 
         l.scale = match self.opts.range {
@@ -567,23 +662,37 @@ impl Heatmap {
     /// Portable path: per-pixel maxima, then one rectangle per run of equal
     /// color in each band.
     fn draw_cells(&self, l: &Layout, out: &mut FrameBuilder<'_>) {
-        let Ok(mut buf) = self.scratch.try_borrow_mut() else {
+        let (Ok(mut buf), Ok(mut spans)) = (
+            self.scratch.try_borrow_mut(),
+            self.band_span.try_borrow_mut(),
+        ) else {
             return;
         };
         let w = l.w as usize;
+        let nbands = l.band_rows.len();
         buf.clear();
-        buf.resize(w * l.band_rows.len(), 0.0);
+        buf.resize(w * nbands, 0.0);
+        spans.clear();
+        spans.resize(nbands, (usize::MAX, 0));
         let lo = l.level_lo;
         let hi = i64::from(lo) + l.level_band.len() as i64 - 1;
-        for (j, &[p0, p1]) in l.col_px.iter().enumerate() {
+        let raw_cols = self.grid.columns();
+        for &[col_id, p0, p1] in &l.items {
             if p0 >= p1 {
                 continue;
             }
-            let Some(col) = self.grid.column(l.first + j) else {
+            let id = col_id as usize;
+            let col = if id < raw_cols {
+                self.grid.column(id)
+            } else {
+                self.grid.coarse_column(id - raw_cols)
+            };
+            let Some(col) = col else {
                 continue;
             };
             let a = col.levels.partition_point(|&x| x < lo);
             let b = col.levels.partition_point(|&x| i64::from(x) <= hi);
+            let (x0, x1) = (p0 as usize, p1 as usize);
             for k in a..b.max(a) {
                 let rel = (i64::from(col.levels[k]) - i64::from(lo)) as usize;
                 let (Some(&band), v) = (l.level_band.get(rel), col.a[k]) else {
@@ -592,24 +701,52 @@ impl Heatmap {
                 if band < 0 || v <= 0.0 {
                     continue;
                 }
-                let start = band as usize * w;
-                for c in &mut buf[start + p0 as usize..start + p1 as usize] {
+                let bi = band as usize;
+                let sp = &mut spans[bi];
+                if x0 < sp.0 {
+                    sp.0 = x0;
+                }
+                if x1 > sp.1 {
+                    sp.1 = x1;
+                }
+                let start = bi * w;
+                for c in &mut buf[start + x0..start + x1] {
                     if v > *c {
                         *c = v;
                     }
                 }
             }
         }
+        // Precompute the constant endpoints of `scale_t` once per frame instead
+        // of computing `ln(1 + lo)` and `ln(1 + hi)` for every pixel.
+        let (flo, fhi) = if l.scale.log {
+            ((1.0 + l.scale.lo).ln(), (1.0 + l.scale.hi).ln())
+        } else {
+            (l.scale.lo, l.scale.hi)
+        };
+        let d = fhi - flo;
+        let d_valid = !d.is_nan() && d > 0.0;
+        let log_scale = l.scale.log;
         let stops = &self.opts.colors.stops;
-        for (band, &[r0, r1]) in l.band_rows.iter().enumerate() {
+        for (band, (&[r0, r1], &(bx0, bx1))) in l.band_rows.iter().zip(spans.iter()).enumerate() {
+            if bx0 >= bx1 {
+                continue;
+            }
             let row = &buf[band * w..(band + 1) * w];
             let mut run: Option<(usize, Rgba)> = None;
             let mut last = (0_u32, None::<Rgba>);
-            for x in 0..=w {
+            for x in bx0..=bx1 {
                 let color = match row.get(x) {
-                    Some(&v) if v > 0.0 => {
-                        if last.0 != v.to_bits() || last.1.is_none() {
-                            last = (v.to_bits(), Some(ramp(scale_t(v, l.scale), stops)));
+                    Some(&v) if x < bx1 && v > 0.0 => {
+                        let bits = v.to_bits();
+                        if last.0 != bits || last.1.is_none() {
+                            let t = if d_valid {
+                                let fv = if log_scale { (1.0 + v).ln() } else { v };
+                                ((fv - flo) / d).clamp(0.0, 1.0)
+                            } else {
+                                1.0
+                            };
+                            last = (bits, Some(ramp(t, stops)));
                         }
                         last.1
                     }
@@ -657,6 +794,7 @@ fn bin_upper(k: usize) -> f32 {
 
 /// Position of `v` on the ramp, 0–1. Shader: `scale_t()` in
 /// `heatmap.wgsl`, same operations in the same order.
+#[cfg(test)]
 pub(crate) fn scale_t(v: f32, s: Scale) -> f32 {
     let (fv, flo, fhi) = if s.log {
         ((1.0 + v).ln(), (1.0 + s.lo).ln(), (1.0 + s.hi).ln())
@@ -698,11 +836,12 @@ impl crate::TradeSink for Heatmap {
     }
 
     fn apply(&mut self, trades: &TickColumns, range: Range<usize>) -> Result<()> {
-        for i in range {
+        let res = range.into_iter().try_for_each(|i| {
             let (t, p, s, _) = trades.get(i);
-            self.push_trade(t, p, s)?;
-        }
-        Ok(())
+            self.push_trade_deferred(t, p, s)
+        });
+        self.grid.finish_batch();
+        res
     }
 }
 

@@ -14,6 +14,7 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicIsize, Ordering};
 
 use ferrochart_core::chart::{SeriesData, SeriesOptions};
+use ferrochart_core::data::StorageMode;
 use ferrochart_core::frame::SeriesKind;
 use ferrochart_core::geom::SizeCss;
 use ferrochart_core::testing::{MonoMeasurer, random_walk};
@@ -64,39 +65,67 @@ static GLOBAL: Counting = Counting;
 
 const BUDGET: f64 = 64.0;
 
+fn measure(label: &str, n: usize, opts: ChartOptions) -> (f64, f64) {
+    let before = LIVE.load(Ordering::Relaxed);
+    let mut chart = Chart::new(opts);
+    chart.resize(
+        SizeCss {
+            w: 1600.0,
+            h: 900.0,
+        },
+        2.0,
+    );
+    let pane = chart.main_pane();
+    let id = chart
+        .add_series(pane, SeriesKind::Candlestick, SeriesOptions::default())
+        .unwrap();
+    chart
+        .add_series(pane, SeriesKind::Volume, SeriesOptions::volume_of(id))
+        .unwrap();
+    let data = random_walk(1, n, 1_704_067_200_000, 60_000).unwrap();
+    chart.set_data(id, SeriesData::Ohlc(data)).unwrap();
+    chart.build_frame(0.0, &MonoMeasurer);
+    let live = LIVE.load(Ordering::Relaxed) - before;
+    let per_bar = live as f64 / n as f64;
+    let core = chart.heap_bytes() as f64 / n as f64;
+    let live_mb = live as f64 / (1024.0 * 1024.0);
+    println!(
+        "{label}/{n:>8} bars: {per_bar:6.2} B/bar live heap ({core:6.2} B/bar series data, {live_mb:6.2} MB total)"
+    );
+    drop(chart);
+    (per_bar, core)
+}
+
 fn main() {
     let mut failed = false;
     for n in [1_000_000_usize, 10_000_000] {
-        let before = LIVE.load(Ordering::Relaxed);
-        let mut chart = Chart::new(ChartOptions::default());
-        chart.resize(
-            SizeCss {
-                w: 1600.0,
-                h: 900.0,
-            },
-            2.0,
-        );
-        let pane = chart.main_pane();
-        let id = chart
-            .add_series(pane, SeriesKind::Candlestick, SeriesOptions::default())
-            .unwrap();
-        chart
-            .add_series(pane, SeriesKind::Volume, SeriesOptions::volume_of(id))
-            .unwrap();
-        let data = random_walk(1, n, 1_704_067_200_000, 60_000).unwrap();
-        chart.set_data(id, SeriesData::Ohlc(data)).unwrap();
-        chart.build_frame(0.0, &MonoMeasurer);
-        let live = LIVE.load(Ordering::Relaxed) - before;
-        let per_bar = live as f64 / n as f64;
-        let core = chart.heap_bytes() as f64 / n as f64;
+        let (per_bar, _) = measure("memory[full]   ", n, ChartOptions::default());
         let ok = per_bar < BUDGET;
         failed |= !ok;
         println!(
-            "memory/{n:>8} bars: {per_bar:6.2} B/bar live heap ({core:6.2} B/bar series data) — P2 < {BUDGET} {}",
+            "  -> P2 < {BUDGET} B/bar {}",
             if ok { "OK" } else { "FAIL" }
         );
-        drop(chart);
     }
+    for n in [1_000_000_usize, 10_000_000] {
+        measure(
+            "memory[compact]",
+            n,
+            ChartOptions {
+                storage_mode: StorageMode::Compact,
+                ..ChartOptions::default()
+            },
+        );
+    }
+    measure(
+        "memory[win100k]",
+        10_000_000,
+        ChartOptions {
+            storage_mode: StorageMode::Compact,
+            max_bars: Some(100_000),
+            ..ChartOptions::default()
+        },
+    );
     if failed {
         std::process::exit(1);
     }

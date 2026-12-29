@@ -14,8 +14,8 @@ use core::any::Any;
 
 use crate::data::{
     BandId, BarUpdate, ChangeLog, Column, DataChange, DataDelta, DrawingId, IdxSpan, IndicatorId,
-    LayerPluginId, LogicalIndex, OhlcLevelView, PaneId, PriceLineId, SeriesId, TimeIndex,
-    Timestamp, ValidationMode,
+    LayerPluginId, LogicalIndex, OhlcLevelView, PaneId, PriceLineId, SeriesId, StorageMode,
+    TimeIndex, Timestamp, ValidationMode,
 };
 use crate::drawing::{DrawingCtx, DrawingManager, FrameBuilder};
 use crate::error::{Error, Result};
@@ -78,6 +78,14 @@ pub struct ChartOptions {
     pub interaction: InteractionOptions,
     /// What the crosshair draws (r25).
     pub crosshair_style: CrosshairStyle,
+    /// How OHLC(V) series columns are stored (`Full` = `f64`, `Compact` = `f32`
+    /// with directed rounding on `high`/`low`, ~43% less RAM).
+    pub storage_mode: StorageMode,
+    /// Maximum number of bars retained on the time axis (`None` = unbounded).
+    /// When set to `Some(n)` with `n > 0`, `set_data`, `append`, and
+    /// `update_last` keep only the newest `n` bars, keeping memory strictly
+    /// bounded for long-running streams or huge historical feeds.
+    pub max_bars: Option<usize>,
 }
 
 impl Default for ChartOptions {
@@ -93,6 +101,8 @@ impl Default for ChartOptions {
             appearance: Appearance::default(),
             interaction: InteractionOptions::default(),
             crosshair_style: CrosshairStyle::default(),
+            storage_mode: StorageMode::Full,
+            max_bars: None,
         }
     }
 }
@@ -1098,6 +1108,8 @@ pub struct Chart {
     crosshair_style: CrosshairStyle,
     tz: Box<dyn TimeZoneProvider>,
     validation: ValidationMode,
+    storage_mode: StorageMode,
+    max_bars: Option<usize>,
     default_right_offset: f64,
     pub(crate) default_bar_spacing: Css,
     size: SizeCss,
@@ -1166,7 +1178,7 @@ pub struct Chart {
 /// The ASCII and subscript advances and line height of the last frame's
 /// font: hit tests of drawings run between frames, without the host's
 /// measurer.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct CachedText {
     advances: [f32; 128],
     subscripts: [f32; 10],
@@ -1293,6 +1305,8 @@ impl Chart {
             crosshair_style: options.crosshair_style,
             tz: options.time_zone,
             validation: options.ohlc_validation,
+            storage_mode: options.storage_mode,
+            max_bars: options.max_bars.filter(|&n| n > 0),
             default_right_offset: options.right_offset,
             default_bar_spacing: options.bar_spacing,
             size: SizeCss::default(),
@@ -1748,7 +1762,7 @@ impl Chart {
             pane,
             kind,
             opts,
-            store: Store::for_kind(kind),
+            store: Store::for_kind_with_mode(kind, self.storage_mode),
             norm: None,
             markers: Vec::new(),
             bar_flags: Vec::new(),
@@ -2040,7 +2054,7 @@ impl Chart {
             };
             // Only an allocation failure can make a snapshot not fit.
             if op.set(&mut entry.store, snap).is_err() {
-                entry.store = Store::for_kind(entry.kind);
+                entry.store = Store::for_kind_with_mode(entry.kind, self.storage_mode);
                 self.events
                     .push(ChartEvent::Warning(WarningKind::DataDropped {
                         series: entry.id,
@@ -2129,7 +2143,7 @@ impl Chart {
         self.set_data_data(id, data.into())
     }
 
-    fn set_data_data(&mut self, id: SeriesId, data: SeriesData) -> Result<()> {
+    fn set_data_data(&mut self, id: SeriesId, mut data: SeriesData) -> Result<()> {
         let k = self.data_entry(id)?;
         if self.series[k].store.transform().is_some() {
             let (input, repaired) = input_columns(data, self.validation)?;
@@ -2137,6 +2151,9 @@ impl Chart {
                 t.set(index, input).map(|()| Some(DataChange::Replace))
             })?;
             return Ok(());
+        }
+        if let Some(limit) = self.max_bars {
+            data.keep_last(limit);
         }
         let others = self.other_spans(k);
         let repaired = if others.is_empty() {
@@ -2167,6 +2184,79 @@ impl Chart {
         Ok(())
     }
 
+    /// Drops the oldest bars when `max_bars` is set and the time axis grew
+    /// past the limit. Kept bars retain their logical indices (via `rebase`),
+    /// so drawings and the visible range stay anchored. Returns `true` if any
+    /// bars were dropped.
+    fn enforce_max_bars(&mut self) -> bool {
+        let Some(limit) = self.max_bars else {
+            return false;
+        };
+        if self.time_index.len() <= limit {
+            return false;
+        }
+        let drop_n = self.time_index.len() - limit;
+        let old_first = self.time_index.first_index();
+        let new_first = old_first.saturating_add(i64::try_from(drop_n).unwrap_or(i64::MAX));
+        let kept_times = self.time_index.times()[drop_n..].to_vec();
+        let Ok(mut index) = TimeIndex::from_times(kept_times) else {
+            return false;
+        };
+        index.rebase(new_first);
+        let cutoff_time = index.times().first().copied().unwrap_or(i64::MIN);
+        let snapshots: Vec<(usize, SeriesData)> = self
+            .series
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| !e.store.is_empty() && !e.derived)
+            .filter_map(|(j, e)| {
+                let mut snap = e.store.snapshot(&self.time_index)?;
+                let drop_series = snap.times().partition_point(|&t| t < cutoff_time);
+                if drop_series > 0 {
+                    let keep = snap.times().len().saturating_sub(drop_series);
+                    if keep == 0 {
+                        return None;
+                    }
+                    snap.keep_last(keep);
+                }
+                Some((j, snap))
+            })
+            .collect();
+        for (j, e) in self.series.iter_mut().enumerate() {
+            if e.derived {
+                e.store = Store::for_kind_with_mode(e.kind, self.storage_mode);
+            } else if !e.store.is_empty() && !snapshots.iter().any(|(idx, _)| *idx == j) {
+                if let Store::Custom(c) = &mut e.store {
+                    if c.mode == AxisMode::Slots && c.len() > 0 {
+                        c.log.replace();
+                        let _ = c.map_onto(&index);
+                    }
+                } else {
+                    e.store = Store::for_kind_with_mode(e.kind, self.storage_mode);
+                }
+            }
+        }
+        for (j, snap) in snapshots {
+            let entry = &mut self.series[j];
+            let op = Op {
+                kind: entry.kind,
+                index: &index,
+                mode: ValidationMode::Repair,
+            };
+            if op.set(&mut entry.store, snap).is_err() {
+                entry.store = Store::for_kind_with_mode(entry.kind, self.storage_mode);
+                self.events
+                    .push(ChartEvent::Warning(WarningKind::DataDropped {
+                        series: entry.id,
+                    }));
+            }
+        }
+        self.time_index = index;
+        self.time_index.shrink_to_fit();
+        self.axis_rebuilt = true;
+        true
+    }
+
     /// Appends points after the last one. Times the axis does not have yet
     /// are added to it.
     ///
@@ -2193,12 +2283,17 @@ impl Chart {
             let others = self.other_spans(k);
             self.rebuild(k, Target::Data(all), &others)?
         };
+        let trimmed = self.enforce_max_bars();
         self.after_change(id, repaired);
-        let change = match (old_end, self.series[k].store.span()) {
-            (Some(old), Some((_, end))) => DataChange::Append {
-                count: usize::try_from(end - old).unwrap_or(0),
-            },
-            _ => DataChange::Replace,
+        let change = if trimmed {
+            DataChange::Replace
+        } else {
+            match (old_end, self.series[k].store.span()) {
+                (Some(old), Some((_, end))) => DataChange::Append {
+                    count: usize::try_from(end - old).unwrap_or(0),
+                },
+                _ => DataChange::Replace,
+            }
         };
         self.after_data(id, change);
         Ok(())
@@ -2274,9 +2369,12 @@ impl Chart {
             if repaired > 0 {
                 self.after_change(id, repaired);
             }
-        } else {
-            self.after_change(id, repaired);
+            self.after_data(id, change);
+            return Ok(change);
         }
+        let trimmed = self.enforce_max_bars();
+        let change = if trimmed { DataChange::Replace } else { change };
+        self.after_change(id, repaired);
         self.after_data(id, change);
         Ok(change)
     }
@@ -3672,6 +3770,7 @@ impl Chart {
     /// renderer; only the revisions of layers whose content changed are bumped:
     /// `Cursor` bumps only the overlay.
     pub fn build_frame(&mut self, now_ms: f64, text: &dyn TextMeasurer) {
+        let pre_inv = self.needs_redraw();
         self.step_transition(now_ms);
         let dt = self.last_frame_ms.map_or(0.0, |t| (now_ms - t).max(0.0));
         self.last_frame_ms = Some(now_ms);
@@ -3683,7 +3782,7 @@ impl Chart {
         self.step_kinetic(now_ms);
         self.step_long_press(now_ms);
         self.pull_sync();
-        let inv = self.needs_redraw();
+        let inv = pre_inv.max(self.needs_redraw());
         if inv >= Invalidation::Light {
             self.revisions[LayerId::Background as usize] += 1;
             self.revisions[LayerId::Main as usize] += 1;
@@ -3693,10 +3792,33 @@ impl Chart {
         }
         let w = (self.size.w * self.dpr).round();
         let h = (self.size.h * self.dpr).round();
-        self.frame
-            .begin(SizePx { w, h }, self.theme.background, inv);
-        for (layer, rev) in self.frame.layers.iter_mut().zip(self.revisions) {
-            layer.revision = rev;
+        let size_px = SizePx { w, h };
+        let font = FontStyleRef {
+            font: FontId(0),
+            size: self.theme.font_size.to_px(self.dpr).0,
+        };
+        let line_h = text.line_height(font);
+        let next_text_cache = (font.size > 0.0).then(|| CachedText {
+            advances: *text.ascii_advances(font),
+            subscripts: text.subscript_advances(font).copied().unwrap_or([0.6; 10]),
+            line: line_h / font.size,
+        });
+        let text_same = next_text_cache.is_none_or(|c| c == self.text_cache);
+        let overlay_only = inv <= Invalidation::Cursor
+            && text_same
+            && w >= 1.0
+            && h >= 1.0
+            && self
+                .frame
+                .begin_overlay(size_px, self.theme.background, inv);
+        if overlay_only {
+            self.frame.layers[LayerId::Overlay as usize].revision =
+                self.revisions[LayerId::Overlay as usize];
+        } else {
+            self.frame.begin(size_px, self.theme.background, inv);
+            for (layer, rev) in self.frame.layers.iter_mut().zip(self.revisions) {
+                layer.revision = rev;
+            }
         }
         self.invalidation = Invalidation::None;
         self.time_scale.changed = false;
@@ -3708,17 +3830,8 @@ impl Chart {
             return;
         }
 
-        let font = FontStyleRef {
-            font: FontId(0),
-            size: self.theme.font_size.to_px(self.dpr).0,
-        };
-        let line_h = text.line_height(font);
-        if font.size > 0.0 {
-            self.text_cache = CachedText {
-                advances: *text.ascii_advances(font),
-                subscripts: text.subscript_advances(font).copied().unwrap_or([0.6; 10]),
-                line: line_h / font.size,
-            };
+        if let Some(c) = next_text_cache {
+            self.text_cache = c;
         }
         let pad = self.theme.axis_padding.to_px(self.dpr).0.round();
         let look = self.appearance;
@@ -3727,97 +3840,100 @@ impl Chart {
         } else {
             0.0
         };
-        let edge = |c: Css| c.to_px(self.dpr).0.max(0.0).round();
-        let (pad_t, pad_r, pad_b, pad_l) = (
-            edge(look.padding.top),
-            edge(look.padding.right),
-            edge(look.padding.bottom),
-            edge(look.padding.left),
-        );
-        let panes_bottom = (h - time_h).max(0.0);
-        let panes_top = pad_t.min(panes_bottom);
-        let panes_h = (panes_bottom - pad_b - panes_top).max(0.0);
-        if !look.price_axis {
-            self.axis_width = 0.0;
-        }
+        if !overlay_only {
+            let edge = |c: Css| c.to_px(self.dpr).0.max(0.0).round();
+            let (pad_t, pad_r, pad_b, pad_l) = (
+                edge(look.padding.top),
+                edge(look.padding.right),
+                edge(look.padding.bottom),
+                edge(look.padding.left),
+            );
+            let panes_bottom = (h - time_h).max(0.0);
+            let panes_top = pad_t.min(panes_bottom);
+            let panes_h = (panes_bottom - pad_b - panes_top).max(0.0);
+            if !look.price_axis {
+                self.axis_width = 0.0;
+            }
 
-        // The price axis width (shared by all panes) depends on the labels,
-        // which depend on the visible range, which depends on the plot width:
-        // iterate (at most twice).
-        for _ in 0..2 {
+            // The price axis width (shared by all panes) depends on the labels,
+            // which depend on the visible range, which depends on the plot width:
+            // iterate (at most twice).
+            for _ in 0..2 {
+                let plot_w = (w - self.axis_width - pad_l - pad_r).max(0.0);
+                self.time_scale.set_width(f64::from(plot_w));
+                stack(&mut self.panes, pad_l, panes_top, panes_h, plot_w);
+                self.autoscale_for_frame();
+                let mut widest: f32 = 0.0;
+                for i in 0..self.panes.len() {
+                    let has_content = self.pane_has_content(i);
+                    let pane = &mut self.panes[i];
+                    if has_content {
+                        pane.price_scale.ticks(
+                            f64::from(pane.plot.h),
+                            f64::from(line_h) * 2.5,
+                            &mut pane.ticks,
+                        );
+                    } else {
+                        pane.ticks.clear();
+                    }
+                    let labels = pane.labels.for_ticks(&pane.ticks);
+                    for &p in &pane.ticks {
+                        let mut s = StackStr::<64>::new();
+                        write_label(&mut s, p, labels);
+                        widest = widest.max(text_width(text, s.as_str(), font));
+                    }
+                }
+                if !look.price_axis {
+                    break;
+                }
+                let required = (widest + 2.0 * pad).ceil().min(w);
+                if required > self.axis_width || required < self.axis_width * 0.75 {
+                    self.axis_width = required;
+                } else {
+                    break;
+                }
+            }
             let plot_w = (w - self.axis_width - pad_l - pad_r).max(0.0);
             self.time_scale.set_width(f64::from(plot_w));
+            self.time_scale.settle();
+            self.apply_transition_camera();
             stack(&mut self.panes, pad_l, panes_top, panes_h, plot_w);
-            self.autoscale_for_frame();
-            let mut widest: f32 = 0.0;
-            for i in 0..self.panes.len() {
-                let has_content = self.pane_has_content(i);
-                let pane = &mut self.panes[i];
-                if has_content {
-                    pane.price_scale.ticks(
-                        f64::from(pane.plot.h),
-                        f64::from(line_h) * 2.5,
-                        &mut pane.ticks,
-                    );
-                } else {
-                    pane.ticks.clear();
-                }
-                let labels = pane.labels.for_ticks(&pane.ticks);
-                for &p in &pane.ticks {
-                    let mut s = StackStr::<64>::new();
-                    write_label(&mut s, p, labels);
-                    widest = widest.max(text_width(text, s.as_str(), font));
-                }
-            }
-            if !look.price_axis {
-                break;
-            }
-            let required = (widest + 2.0 * pad).ceil().min(w);
-            if required > self.axis_width || required < self.axis_width * 0.75 {
-                self.axis_width = required;
-            } else {
-                break;
-            }
-        }
-        let plot_w = (w - self.axis_width - pad_l - pad_r).max(0.0);
-        self.time_scale.set_width(f64::from(plot_w));
-        self.time_scale.settle();
-        self.apply_transition_camera();
-        stack(&mut self.panes, pad_l, panes_top, panes_h, plot_w);
-        let axis_x = (w - self.axis_width).max(0.0);
-        self.layout = Layout {
-            plot: self.panes.first().map_or(RectPx::default(), |p| p.plot),
-            price_axis: RectPx {
-                x: axis_x,
-                y: 0.0,
-                w: w - axis_x,
-                h: panes_bottom,
-            },
-            time_axis: RectPx {
-                x: 0.0,
-                y: panes_bottom,
-                w,
-                h: h - panes_bottom,
-            },
-        };
+            let axis_x = (w - self.axis_width).max(0.0);
+            self.layout = Layout {
+                plot: self.panes.first().map_or(RectPx::default(), |p| p.plot),
+                price_axis: RectPx {
+                    x: axis_x,
+                    y: 0.0,
+                    w: w - axis_x,
+                    h: panes_bottom,
+                },
+                time_axis: RectPx {
+                    x: 0.0,
+                    y: panes_bottom,
+                    w,
+                    h: h - panes_bottom,
+                },
+            };
 
-        self.place_time_ticks(text, font);
-        self.emit_layers(None, LayerPosition::BelowSeries, text);
-        self.marker_hits.clear();
-        for i in 0..self.panes.len() {
-            self.emit_grid(i);
-            self.emit_layers(Some(i), LayerPosition::Background, text);
-            self.emit_layers(Some(i), LayerPosition::BelowSeries, text);
-            self.emit_series(i, text);
-            self.emit_markers(i, line_h, font, text);
-            self.emit_layers(Some(i), LayerPosition::AboveSeries, text);
-            self.emit_drawings(i, text);
-            self.emit_marks(i, line_h, pad, font);
-            self.emit_price_labels(i, line_h, pad, font);
+            self.place_time_ticks(text, font);
+            self.emit_layers(None, LayerPosition::BelowSeries, text);
+            self.marker_hits.clear();
+            for i in 0..self.panes.len() {
+                self.emit_grid(i);
+                self.emit_layers(Some(i), LayerPosition::Background, text);
+                self.emit_layers(Some(i), LayerPosition::BelowSeries, text);
+                self.emit_series(i, text);
+                self.emit_markers(i, line_h, font, text);
+                self.emit_layers(Some(i), LayerPosition::AboveSeries, text);
+                self.emit_drawings(i, text);
+                self.emit_marks(i, line_h, pad, font);
+                self.emit_price_labels(i, line_h, pad, font);
+            }
+            self.emit_layers(None, LayerPosition::Background, text);
+            self.emit_layers(None, LayerPosition::AboveSeries, text);
+            self.emit_axes(time_h, font);
+            self.frame.mark_main();
         }
-        self.emit_layers(None, LayerPosition::Background, text);
-        self.emit_layers(None, LayerPosition::AboveSeries, text);
-        self.emit_axes(time_h, font);
         for i in 0..self.panes.len() {
             self.emit_layers(Some(i), LayerPosition::Overlay, text);
         }
@@ -6241,14 +6357,22 @@ impl<'a> ChartDataView<'a> {
 
 /// LOD level for the current bar spacing.
 fn lod_level(lod: Option<&crate::data::lod::Lod>, bar_spacing: f64) -> u8 {
+    let min_lvl = lod.map_or(
+        crate::data::lod::MIN_LOD_LEVEL,
+        crate::data::lod::Lod::min_level,
+    );
     let bars_per_px = 1.0 / bar_spacing;
-    if bars_per_px < 4.0 {
+    if bars_per_px < f64::from(1u32 << min_lvl) {
         return 0;
     }
     let Some(max) = lod.and_then(crate::data::lod::Lod::max_level) else {
         return 0;
     };
-    let want = bars_per_px.log2().ceil().max(2.0).min(f64::from(max));
+    let want = bars_per_px
+        .log2()
+        .ceil()
+        .max(f64::from(min_lvl))
+        .min(f64::from(max));
     want as u8
 }
 

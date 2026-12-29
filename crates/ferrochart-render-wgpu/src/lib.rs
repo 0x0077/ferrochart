@@ -331,6 +331,11 @@ enum Op {
         start: u32,
         count: u32,
     },
+    Scatter {
+        id: u64,
+        count: u32,
+        uniform: u32,
+    },
     RichIcons {
         start: u32,
         count: u32,
@@ -405,8 +410,13 @@ struct GrowBuffer {
 }
 
 impl GrowBuffer {
-    fn new(device: &wgpu::Device, label: &'static str, usage: wgpu::BufferUsages) -> Self {
-        let capacity = 4096;
+    fn new(
+        device: &wgpu::Device,
+        label: &'static str,
+        usage: wgpu::BufferUsages,
+        initial_capacity: u64,
+    ) -> Self {
+        let capacity = initial_capacity.max(256);
         Self {
             buffer: Self::make(device, label, usage, capacity),
             capacity,
@@ -455,15 +465,20 @@ pub struct WgpuRenderer {
     pipelines: Arc<Pipelines>,
     atlas: Arc<Mutex<Atlas>>,
     atlas_bind: wgpu::BindGroup,
+    atlas_mono_ver: u64,
     color_atlas_bind: wgpu::BindGroup,
+    atlas_color_ver: u64,
     icon_atlas: IconAtlas,
     icon_atlas_bind: wgpu::BindGroup,
     text: TextEngine,
     series: HashMap<u32, SeriesGpu>,
+    /// GPU-cached affine scatter buffers keyed by `ScatterDraw::id`.
+    scatter_bufs: HashMap<u64, (u64, u32, wgpu::Buffer)>,
+    scatter_scratch: Vec<IconInstance>,
     scratch: Scratch,
     /// Bound as the color buffer of value histograms without per-point
-    /// colors (all zero: series color).
-    zero_colors: wgpu::Buffer,
+    /// colors (all zero: series color), shared across renderers.
+    zero_colors: Arc<wgpu::Buffer>,
     uniform_align: usize,
     uniform_buf: GrowBuffer,
     uniform_bind: wgpu::BindGroup,
@@ -474,6 +489,11 @@ pub struct WgpuRenderer {
     tri_buf: GrowBuffer,
     glyph_buf: GrowBuffer,
     cache: Option<LayerCache>,
+    /// Main+background revisions of the previous rendered frame, used to
+    /// bypass the offscreen layer cache during continuous pan/zoom drags.
+    last_main_revisions: Option<(u64, u64)>,
+    consecutive_main_redraws: u32,
+    frame_seq: u64,
     // Per-frame scratch, reused.
     uniforms: Vec<u8>,
     rects: Vec<RectInstance>,
@@ -489,8 +509,8 @@ pub struct WgpuRenderer {
     /// Native custom series and their kinds, in the same order.
     gpu_series: Vec<Box<dyn GpuSeries>>,
     native_kinds: Vec<&'static str>,
-    /// The `DrawCmd::Custom`s of this frame (scratch).
-    custom_draws: Vec<CustomDraw>,
+    /// The `(plugin_index, CustomDraw)`s of this frame (scratch).
+    custom_draws: Vec<(usize, CustomDraw)>,
 }
 
 impl std::fmt::Debug for WgpuRenderer {
@@ -530,8 +550,7 @@ pub struct SharedResources {
     format: wgpu::TextureFormat,
     pipelines: Arc<Pipelines>,
     atlas: Arc<Mutex<Atlas>>,
-    atlas_bind: wgpu::BindGroup,
-    color_atlas_bind: wgpu::BindGroup,
+    zero_colors: Arc<wgpu::Buffer>,
 }
 
 impl std::fmt::Debug for SharedResources {
@@ -549,9 +568,13 @@ impl SharedResources {
     pub fn new(ctx: &GpuContext, format: wgpu::TextureFormat) -> Self {
         let device = &ctx.device;
         let pipelines = Pipelines::new(device, format);
-        let atlas = Atlas::new(device);
-        let atlas_bind = WgpuRenderer::texture_bind(device, &pipelines, &atlas.mono.view);
-        let color_atlas_bind = WgpuRenderer::texture_bind(device, &pipelines, &atlas.color.view);
+        let atlas = Atlas::new(device, &pipelines.texture_layout);
+        let zero_colors = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("ferrochart zero colors"),
+            size: COLOR_BYTES,
+            usage: wgpu::BufferUsages::VERTEX,
+            mapped_at_creation: false,
+        });
         // Arc (not Rc) keeps native renderers `Send`; on the web wgpu's types
         // are not `Send`, which is fine there (one thread).
         #[allow(clippy::arc_with_non_send_sync)]
@@ -559,8 +582,7 @@ impl SharedResources {
             format,
             pipelines: Arc::new(pipelines),
             atlas: Arc::new(Mutex::new(atlas)),
-            atlas_bind,
-            color_atlas_bind,
+            zero_colors: Arc::new(zero_colors),
         }
     }
 
@@ -594,47 +616,83 @@ impl WgpuRenderer {
         }));
         let pipelines = Arc::clone(&shared.pipelines);
         let atlas = Arc::clone(&shared.atlas);
-        let atlas_bind = shared.atlas_bind.clone();
-        let color_atlas_bind = shared.color_atlas_bind.clone();
+        let (atlas_bind, atlas_mono_ver, color_atlas_bind, atlas_color_ver) = {
+            let guard = atlas
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            (
+                guard.mono.bind.clone(),
+                guard.mono.version,
+                guard.color.bind.clone(),
+                guard.color.version,
+            )
+        };
         let icon_atlas = IconAtlas::new(&device);
         let icon_atlas_bind = Self::texture_bind(&device, &pipelines, &icon_atlas.view);
-        let uniform_buf =
-            GrowBuffer::new(&device, "ferrochart uniforms", wgpu::BufferUsages::UNIFORM);
+        let uniform_buf = GrowBuffer::new(
+            &device,
+            "ferrochart uniforms",
+            wgpu::BufferUsages::UNIFORM,
+            1024,
+        );
         let uniform_bind = Self::uniform_bind(&device, &pipelines, &uniform_buf.buffer);
         let align = device.limits().min_uniform_buffer_offset_alignment.max(256) as usize;
         Self {
-            rect_buf: GrowBuffer::new(&device, "ferrochart rects", wgpu::BufferUsages::VERTEX),
-            line_buf: GrowBuffer::new(&device, "ferrochart lines", wgpu::BufferUsages::VERTEX),
-            icon_buf: GrowBuffer::new(&device, "ferrochart icons", wgpu::BufferUsages::VERTEX),
+            rect_buf: GrowBuffer::new(
+                &device,
+                "ferrochart rects",
+                wgpu::BufferUsages::VERTEX,
+                1024,
+            ),
+            line_buf: GrowBuffer::new(
+                &device,
+                "ferrochart lines",
+                wgpu::BufferUsages::VERTEX,
+                1024,
+            ),
+            icon_buf: GrowBuffer::new(&device, "ferrochart icons", wgpu::BufferUsages::VERTEX, 256),
             rich_icon_buf: GrowBuffer::new(
                 &device,
                 "ferrochart icons with images",
                 wgpu::BufferUsages::VERTEX,
+                256,
             ),
-            tri_buf: GrowBuffer::new(&device, "ferrochart triangles", wgpu::BufferUsages::VERTEX),
-            glyph_buf: GrowBuffer::new(&device, "ferrochart glyphs", wgpu::BufferUsages::VERTEX),
+            tri_buf: GrowBuffer::new(
+                &device,
+                "ferrochart triangles",
+                wgpu::BufferUsages::VERTEX,
+                256,
+            ),
+            glyph_buf: GrowBuffer::new(
+                &device,
+                "ferrochart glyphs",
+                wgpu::BufferUsages::VERTEX,
+                1024,
+            ),
             queue: ctx.queue.clone(),
             format,
             target,
             pipelines,
             atlas,
             atlas_bind,
+            atlas_mono_ver,
             color_atlas_bind,
+            atlas_color_ver,
             icon_atlas,
             icon_atlas_bind,
             text: TextEngine::new(),
             series: HashMap::new(),
+            scatter_bufs: HashMap::new(),
+            scatter_scratch: Vec::new(),
             scratch: Scratch::default(),
-            zero_colors: device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("ferrochart zero colors"),
-                size: COLOR_BYTES,
-                usage: wgpu::BufferUsages::VERTEX,
-                mapped_at_creation: false,
-            }),
+            zero_colors: Arc::clone(&shared.zero_colors),
             uniform_align: align,
             uniform_buf,
             uniform_bind,
             cache: None,
+            last_main_revisions: None,
+            consecutive_main_redraws: 0,
+            frame_seq: 0,
             uniforms: Vec::new(),
             rects: Vec::new(),
             lines: Vec::new(),
@@ -687,8 +745,7 @@ impl WgpuRenderer {
             format: self.format,
             pipelines: Arc::clone(&self.pipelines),
             atlas: Arc::clone(&self.atlas),
-            atlas_bind: self.atlas_bind.clone(),
-            color_atlas_bind: self.color_atlas_bind.clone(),
+            zero_colors: Arc::clone(&self.zero_colors),
         }
     }
 
@@ -1180,17 +1237,24 @@ impl WgpuRenderer {
         }
         let mut pen = 0.0_f32;
         // One glyph per grapheme cluster the glyph source draws whole, else
-        // per character.
+        // per character. Hold the atlas lock once per text run instead
+        // of locking/unlocking per character.
+        let mut atlas = self
+            .atlas
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         for glyph in self.text.glyphs(font, text, size) {
             let gx = (x0 + pen).round() as i32;
             pen += glyph.advance;
             let Some(slot) = glyph.key.and_then(|key| {
-                // A poisoned lock (a panic elsewhere) still holds a usable atlas.
-                let mut atlas = self
-                    .atlas
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                atlas.get(&self.queue, &self.text, key, size)
+                atlas.get(
+                    &self.device,
+                    &self.queue,
+                    &self.pipelines.texture_layout,
+                    &self.text,
+                    key,
+                    size,
+                )
             }) else {
                 continue;
             };
@@ -1290,6 +1354,7 @@ impl WgpuRenderer {
                     colors,
                     c,
                     log,
+                    self.frame_seq,
                 ) else {
                     continue;
                 };
@@ -1406,6 +1471,7 @@ impl WgpuRenderer {
             if e0 >= e1 {
                 continue;
             }
+            let frame_seq = self.frame_seq;
             let mut reference = |series: u32, view: &OhlcLevelView<'_>| {
                 self.series
                     .entry(series)
@@ -1418,6 +1484,7 @@ impl WgpuRenderer {
                         None,
                         c,
                         log,
+                        frame_seq,
                     )
                     .map(|chunk| chunk.reference)
             };
@@ -1488,8 +1555,27 @@ impl WgpuRenderer {
                     ops.push(Op::Scissor(self.clips.last().copied().unwrap_or(full)));
                 }
                 DrawCmd::Rects(span) => {
-                    for r in pools.rects.get(span.range()).unwrap_or(&[]) {
-                        self.rect(ops, r.rect, r.color);
+                    let slice = pools.rects.get(span.range()).unwrap_or(&[]);
+                    let start = u32::try_from(self.rects.len()).unwrap_or(u32::MAX);
+                    self.rects.reserve(slice.len());
+                    for r in slice {
+                        let b = IBox::of_rect(r.rect);
+                        if b.is_empty() || r.color.a == 0 {
+                            continue;
+                        }
+                        self.rects.push(RectInstance {
+                            rect: [
+                                b.x0 as f32,
+                                b.y0 as f32,
+                                (b.x1 - b.x0) as f32,
+                                (b.y1 - b.y0) as f32,
+                            ],
+                            color: rgba(r.color),
+                        });
+                    }
+                    let count = u32::try_from(self.rects.len()).unwrap_or(u32::MAX) - start;
+                    if count > 0 {
+                        Self::push_op(ops, Op::Rects { start, count });
                     }
                 }
                 DrawCmd::Lines(span) => {
@@ -1518,10 +1604,23 @@ impl WgpuRenderer {
                 }
                 DrawCmd::Series(s) => self.series_draw(ops, frame, data, &s, viewport),
                 DrawCmd::Icon(span) => {
-                    for icon in pools.icons.get(span.range()).unwrap_or(&[]) {
+                    let slice = pools.icons.get(span.range()).unwrap_or(&[]);
+                    let mut plain_start = u32::try_from(self.icons.len()).unwrap_or(u32::MAX);
+                    for icon in slice {
                         let tile = icon.image.and_then(|id| self.icon_atlas.tile_of(id));
                         let bordered = icon.border.a > 0 && icon.border_width.0 > 0.0;
                         if (tile.is_some() || bordered) && icon.size.0 > 0.0 {
+                            let plain_now = u32::try_from(self.icons.len()).unwrap_or(u32::MAX);
+                            if plain_now > plain_start {
+                                Self::push_op(
+                                    ops,
+                                    Op::Icons {
+                                        start: plain_start,
+                                        count: plain_now - plain_start,
+                                    },
+                                );
+                                plain_start = plain_now;
+                            }
                             let start = u32::try_from(self.rich_icons.len()).unwrap_or(u32::MAX);
                             self.rich_icons.push(RichIconInstance {
                                 pos: [icon.pos.x, icon.pos.y],
@@ -1538,15 +1637,77 @@ impl WgpuRenderer {
                         if icon.color.a == 0 || icon.size.0 <= 0.0 {
                             continue;
                         }
-                        let start = u32::try_from(self.icons.len()).unwrap_or(u32::MAX);
                         self.icons.push(IconInstance {
                             pos: [icon.pos.x, icon.pos.y],
                             size: icon.size.0,
                             icon: u32::from(icon.icon),
                             color: rgba(icon.color),
                         });
-                        Self::push_op(ops, Op::Icons { start, count: 1 });
                     }
+                    let plain_now = u32::try_from(self.icons.len()).unwrap_or(u32::MAX);
+                    if plain_now > plain_start {
+                        Self::push_op(
+                            ops,
+                            Op::Icons {
+                                start: plain_start,
+                                count: plain_now - plain_start,
+                            },
+                        );
+                    }
+                }
+                DrawCmd::Scatter(sc) => {
+                    let count = sc.points.len;
+                    if count == 0 {
+                        continue;
+                    }
+                    let cached = self
+                        .scatter_bufs
+                        .get(&sc.id)
+                        .is_some_and(|&(g, c, _)| g == sc.generation && c == count);
+                    if !cached {
+                        let pts = pools.scatter_points.get(sc.points.range()).unwrap_or(&[]);
+                        if pts.is_empty() {
+                            continue;
+                        }
+                        self.scatter_scratch.clear();
+                        self.scatter_scratch.reserve(pts.len());
+                        for p in pts {
+                            self.scatter_scratch.push(IconInstance {
+                                pos: [p.dx, p.dy],
+                                size: p.size,
+                                icon: u32::from(p.icon),
+                                color: rgba(p.color),
+                            });
+                        }
+                        let bytes = bytemuck::cast_slice(&self.scatter_scratch);
+                        let need = (bytes.len() as u64).max(256);
+                        let buf = match self.scatter_bufs.remove(&sc.id) {
+                            Some((_, _, b)) if b.size() >= need => b,
+                            _ => self.device.create_buffer(&wgpu::BufferDescriptor {
+                                label: Some("ferrochart scatter"),
+                                size: need.next_power_of_two(),
+                                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                                mapped_at_creation: false,
+                            }),
+                        };
+                        self.queue.write_buffer(&buf, 0, bytes);
+                        let actual = u32::try_from(pts.len()).unwrap_or(0);
+                        self.scatter_bufs
+                            .insert(sc.id, (sc.generation, actual, buf));
+                    }
+                    let uniform = self.push_uniform(&DrawUniform {
+                        viewport,
+                        x_step: sc.scale[0],
+                        x_shift: sc.offset[0],
+                        a: sc.scale[1],
+                        bias: sc.offset[1],
+                        ..DrawUniform::default()
+                    });
+                    ops.push(Op::Scatter {
+                        id: sc.id,
+                        count,
+                        uniform,
+                    });
                 }
                 DrawCmd::Polygon { points, fill } => {
                     let pts = pools.points.get(points.range()).unwrap_or(&[]);
@@ -1556,16 +1717,8 @@ impl WgpuRenderer {
                     let Some(n) = self.native_kinds.iter().position(|&k| k == c.kind) else {
                         continue;
                     };
-                    let ctx = GpuSeriesCtx {
-                        device: &self.device,
-                        queue: &self.queue,
-                        format: self.format,
-                        viewport,
-                        frame,
-                    };
-                    self.gpu_series[n].prepare(&ctx, &c, &data);
                     let draw = u32::try_from(self.custom_draws.len()).unwrap_or(u32::MAX);
-                    self.custom_draws.push(c);
+                    self.custom_draws.push((n, c));
                     ops.push(Op::Custom {
                         plugin: u32::try_from(n).unwrap_or(u32::MAX),
                         draw,
@@ -1578,7 +1731,25 @@ impl WgpuRenderer {
     }
 
     fn replay(&self, pass: &mut wgpu::RenderPass<'_>, ops: &[Op], size: (u32, u32)) {
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum BoundPipe {
+            Rects,
+            Lines,
+            Icons,
+            Scatter,
+            RichIcons,
+            Triangles,
+            Glyphs,
+            ColorGlyphs,
+            Band,
+            Series(SeriesPipe),
+        }
+
         let mut skip = false;
+        let mut cur_pipe: Option<BoundPipe> = None;
+        let mut cur_uniform: Option<u32> = None;
+        let mut cur_scissor: Option<IBox> = None;
+
         for op in ops {
             match *op {
                 Op::Scissor(b) => {
@@ -1589,7 +1760,8 @@ impl WgpuRenderer {
                         y1: size.1 as i32,
                     });
                     skip = b.is_empty();
-                    if !skip {
+                    if !skip && cur_scissor != Some(b) {
+                        cur_scissor = Some(b);
                         pass.set_scissor_rect(
                             b.x0 as u32,
                             b.y0 as u32,
@@ -1600,16 +1772,24 @@ impl WgpuRenderer {
                 }
                 _ if skip => {}
                 Op::Custom { plugin, draw } => {
-                    if let (Some(p), Some(d)) = (
+                    if let (Some(p), Some((_, d))) = (
                         self.gpu_series.get(plugin as usize),
                         self.custom_draws.get(draw as usize),
                     ) {
                         p.draw(pass, d);
+                        cur_pipe = None;
+                        cur_uniform = None;
                     }
                 }
                 Op::Rects { start, count } => {
-                    pass.set_pipeline(&self.pipelines.rects);
-                    pass.set_bind_group(0, &self.uniform_bind, &[0]);
+                    if cur_pipe != Some(BoundPipe::Rects) {
+                        pass.set_pipeline(&self.pipelines.rects);
+                        cur_pipe = Some(BoundPipe::Rects);
+                    }
+                    if cur_uniform != Some(0) {
+                        pass.set_bind_group(0, &self.uniform_bind, &[0]);
+                        cur_uniform = Some(0);
+                    }
                     let stride = core::mem::size_of::<RectInstance>() as u64;
                     pass.set_vertex_buffer(
                         0,
@@ -1618,8 +1798,14 @@ impl WgpuRenderer {
                     pass.draw(0..6, 0..count);
                 }
                 Op::Lines { start, count } => {
-                    pass.set_pipeline(&self.pipelines.lines);
-                    pass.set_bind_group(0, &self.uniform_bind, &[0]);
+                    if cur_pipe != Some(BoundPipe::Lines) {
+                        pass.set_pipeline(&self.pipelines.lines);
+                        cur_pipe = Some(BoundPipe::Lines);
+                    }
+                    if cur_uniform != Some(0) {
+                        pass.set_bind_group(0, &self.uniform_bind, &[0]);
+                        cur_uniform = Some(0);
+                    }
                     let stride = core::mem::size_of::<LineInstance>() as u64;
                     pass.set_vertex_buffer(
                         0,
@@ -1628,8 +1814,14 @@ impl WgpuRenderer {
                     pass.draw(0..6, 0..count);
                 }
                 Op::Icons { start, count } => {
-                    pass.set_pipeline(&self.pipelines.icons);
-                    pass.set_bind_group(0, &self.uniform_bind, &[0]);
+                    if cur_pipe != Some(BoundPipe::Icons) {
+                        pass.set_pipeline(&self.pipelines.icons);
+                        cur_pipe = Some(BoundPipe::Icons);
+                    }
+                    if cur_uniform != Some(0) {
+                        pass.set_bind_group(0, &self.uniform_bind, &[0]);
+                        cur_uniform = Some(0);
+                    }
                     let stride = core::mem::size_of::<IconInstance>() as u64;
                     pass.set_vertex_buffer(
                         0,
@@ -1637,10 +1829,31 @@ impl WgpuRenderer {
                     );
                     pass.draw(0..6, 0..count);
                 }
+                Op::Scatter { id, count, uniform } => {
+                    let Some((_, _, buf)) = self.scatter_bufs.get(&id) else {
+                        continue;
+                    };
+                    if cur_pipe != Some(BoundPipe::Scatter) {
+                        pass.set_pipeline(&self.pipelines.scatter);
+                        cur_pipe = Some(BoundPipe::Scatter);
+                    }
+                    if cur_uniform != Some(uniform) {
+                        pass.set_bind_group(0, &self.uniform_bind, &[uniform]);
+                        cur_uniform = Some(uniform);
+                    }
+                    pass.set_vertex_buffer(0, buf.slice(..));
+                    pass.draw(0..6, 0..count);
+                }
                 Op::RichIcons { start, count } => {
-                    pass.set_pipeline(&self.pipelines.icons_rich);
-                    pass.set_bind_group(0, &self.uniform_bind, &[0]);
-                    pass.set_bind_group(1, &self.icon_atlas_bind, &[]);
+                    if cur_pipe != Some(BoundPipe::RichIcons) {
+                        pass.set_pipeline(&self.pipelines.icons_rich);
+                        pass.set_bind_group(1, &self.icon_atlas_bind, &[]);
+                        cur_pipe = Some(BoundPipe::RichIcons);
+                    }
+                    if cur_uniform != Some(0) {
+                        pass.set_bind_group(0, &self.uniform_bind, &[0]);
+                        cur_uniform = Some(0);
+                    }
                     let stride = core::mem::size_of::<RichIconInstance>() as u64;
                     pass.set_vertex_buffer(
                         0,
@@ -1649,8 +1862,14 @@ impl WgpuRenderer {
                     pass.draw(0..6, 0..count);
                 }
                 Op::Triangles { start, count } => {
-                    pass.set_pipeline(&self.pipelines.triangles);
-                    pass.set_bind_group(0, &self.uniform_bind, &[0]);
+                    if cur_pipe != Some(BoundPipe::Triangles) {
+                        pass.set_pipeline(&self.pipelines.triangles);
+                        cur_pipe = Some(BoundPipe::Triangles);
+                    }
+                    if cur_uniform != Some(0) {
+                        pass.set_bind_group(0, &self.uniform_bind, &[0]);
+                        cur_uniform = Some(0);
+                    }
                     let stride = core::mem::size_of::<TriangleInstance>() as u64;
                     pass.set_vertex_buffer(
                         0,
@@ -1659,14 +1878,24 @@ impl WgpuRenderer {
                     pass.draw(0..3, 0..count);
                 }
                 Op::Glyphs { start, count } | Op::ColorGlyphs { start, count } => {
-                    let (pipeline, bind) = if let Op::ColorGlyphs { .. } = op {
-                        (&self.pipelines.glyphs_color, &self.color_atlas_bind)
+                    let (want, pipeline, bind) = if let Op::ColorGlyphs { .. } = op {
+                        (
+                            BoundPipe::ColorGlyphs,
+                            &self.pipelines.glyphs_color,
+                            &self.color_atlas_bind,
+                        )
                     } else {
-                        (&self.pipelines.glyphs, &self.atlas_bind)
+                        (BoundPipe::Glyphs, &self.pipelines.glyphs, &self.atlas_bind)
                     };
-                    pass.set_pipeline(pipeline);
-                    pass.set_bind_group(0, &self.uniform_bind, &[0]);
-                    pass.set_bind_group(1, bind, &[]);
+                    if cur_pipe != Some(want) {
+                        pass.set_pipeline(pipeline);
+                        pass.set_bind_group(1, bind, &[]);
+                        cur_pipe = Some(want);
+                    }
+                    if cur_uniform != Some(0) {
+                        pass.set_bind_group(0, &self.uniform_bind, &[0]);
+                        cur_uniform = Some(0);
+                    }
                     let stride = core::mem::size_of::<GlyphInstance>() as u64;
                     pass.set_vertex_buffer(
                         0,
@@ -1691,8 +1920,14 @@ impl WgpuRenderer {
                     let (Some(u), Some(l)) = (buffers(upper), buffers(lower)) else {
                         continue;
                     };
-                    pass.set_bind_group(0, &self.uniform_bind, &[uniform]);
-                    pass.set_pipeline(&self.pipelines.band);
+                    if cur_uniform != Some(uniform) {
+                        pass.set_bind_group(0, &self.uniform_bind, &[uniform]);
+                        cur_uniform = Some(uniform);
+                    }
+                    if cur_pipe != Some(BoundPipe::Band) {
+                        pass.set_pipeline(&self.pipelines.band);
+                        cur_pipe = Some(BoundPipe::Band);
+                    }
                     // Elements j and j + 1 of both series.
                     pass.set_vertex_buffer(0, u.slice(ohlc_offset(0, elem)..));
                     pass.set_vertex_buffer(1, u.slice(ohlc_offset(0, elem + 1)..));
@@ -1718,35 +1953,57 @@ impl WgpuRenderer {
                     let Some(prices) = prices else {
                         continue;
                     };
-                    pass.set_bind_group(0, &self.uniform_bind, &[uniform]);
+                    if cur_uniform != Some(uniform) {
+                        pass.set_bind_group(0, &self.uniform_bind, &[uniform]);
+                        cur_uniform = Some(uniform);
+                    }
                     pass.set_vertex_buffer(0, prices.slice(ohlc_offset(0, elem)..));
+                    let want = BoundPipe::Series(pipe);
                     match pipe {
                         SeriesPipe::Candles => {
-                            pass.set_pipeline(&self.pipelines.candles);
+                            if cur_pipe != Some(want) {
+                                pass.set_pipeline(&self.pipelines.candles);
+                                cur_pipe = Some(want);
+                            }
                             pass.draw(0..12, 0..count);
                         }
                         SeriesPipe::OhlcBars => {
-                            pass.set_pipeline(&self.pipelines.ohlc_bars);
+                            if cur_pipe != Some(want) {
+                                pass.set_pipeline(&self.pipelines.ohlc_bars);
+                                cur_pipe = Some(want);
+                            }
                             pass.draw(0..18, 0..count);
                         }
                         SeriesPipe::ValueHistogram => {
                             let colors = c.colors.as_ref().unwrap_or(&self.zero_colors);
-                            pass.set_pipeline(&self.pipelines.value_histogram);
+                            if cur_pipe != Some(want) {
+                                pass.set_pipeline(&self.pipelines.value_histogram);
+                                cur_pipe = Some(want);
+                            }
                             pass.set_vertex_buffer(1, colors.slice(value_offset(0, elem)..));
                             pass.draw(0..6, 0..count);
                         }
                         SeriesPipe::Points => {
-                            pass.set_pipeline(&self.pipelines.points);
+                            if cur_pipe != Some(want) {
+                                pass.set_pipeline(&self.pipelines.points);
+                                cur_pipe = Some(want);
+                            }
                             pass.draw(0..6, 0..count);
                         }
                         SeriesPipe::Line | SeriesPipe::Fill => {
                             // Element j + 1 (the junction element for the last).
                             pass.set_vertex_buffer(1, prices.slice(ohlc_offset(0, elem + 1)..));
                             if pipe == SeriesPipe::Line {
-                                pass.set_pipeline(&self.pipelines.line_series);
+                                if cur_pipe != Some(want) {
+                                    pass.set_pipeline(&self.pipelines.line_series);
+                                    cur_pipe = Some(want);
+                                }
                                 pass.draw(0..18, 0..count);
                             } else {
-                                pass.set_pipeline(&self.pipelines.fill_series);
+                                if cur_pipe != Some(want) {
+                                    pass.set_pipeline(&self.pipelines.fill_series);
+                                    cur_pipe = Some(want);
+                                }
                                 pass.draw(0..6, 0..count);
                             }
                         }
@@ -1754,13 +2011,32 @@ impl WgpuRenderer {
                             let Some(vol) = &c.volume else {
                                 continue;
                             };
-                            pass.set_pipeline(&self.pipelines.histogram);
+                            if cur_pipe != Some(want) {
+                                pass.set_pipeline(&self.pipelines.histogram);
+                                cur_pipe = Some(want);
+                            }
                             pass.set_vertex_buffer(1, vol.slice(value_offset(0, elem)..));
                             pass.draw(0..6, 0..count);
                         }
                     }
                 }
             }
+        }
+    }
+
+    /// Refreshes local atlas bind groups if the shared atlas textures grew.
+    fn sync_atlas_binds(&mut self) {
+        let guard = self
+            .atlas
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.atlas_mono_ver != guard.mono.version {
+            self.atlas_bind = guard.mono.bind.clone();
+            self.atlas_mono_ver = guard.mono.version;
+        }
+        if self.atlas_color_ver != guard.color.version {
+            self.color_atlas_bind = guard.color.bind.clone();
+            self.atlas_color_ver = guard.color.version;
         }
     }
 
@@ -1772,6 +2048,7 @@ impl WgpuRenderer {
         target: &wgpu::TextureView,
         size: (u32, u32),
     ) {
+        self.frame_seq = self.frame_seq.wrapping_add(1);
         // Pull data changes for every series drawn in this frame.
         for layer in &frame.layers {
             for cmd in &layer.cmds {
@@ -1789,26 +2066,31 @@ impl WgpuRenderer {
             self.icon_atlas_bind =
                 Self::texture_bind(&self.device, &self.pipelines, &self.icon_atlas.view);
         }
-        self.ensure_cache(size);
         let revisions = (frame.layers[0].revision, frame.layers[1].revision);
+        if self.last_main_revisions == Some(revisions) {
+            self.consecutive_main_redraws = 0;
+        } else {
+            self.consecutive_main_redraws = self.consecutive_main_redraws.saturating_add(1);
+            self.last_main_revisions = Some(revisions);
+        }
         let cache_valid = self
             .cache
             .as_ref()
-            .is_some_and(|c| c.revisions == Some(revisions));
+            .is_some_and(|c| c.size == size && c.revisions == Some(revisions));
+        let has_overlay = !frame.layers[2].cmds.is_empty();
+        // Bypass the offscreen layer cache (drawing main + overlay directly to
+        // `target` in one pass) when:
+        // 1. Main layers have changed on consecutive frames (active pan/zoom), OR
+        // 2. There is no overlay and no cache has been allocated yet (e.g.
+        //    sparklines or static charts: saves both the full-screen texture
+        //    and the extra composite pass).
+        let direct = !cache_valid
+            && (self.consecutive_main_redraws >= 2 || (!has_overlay && self.cache.is_none()));
+        if !direct && !cache_valid {
+            self.ensure_cache(size);
+        }
 
-        self.uniforms.clear();
-        self.custom_draws.clear();
-        self.rects.clear();
-        self.lines.clear();
-        self.icons.clear();
-        self.rich_icons.clear();
-        self.tris.clear();
-        self.glyphs.clear();
         let viewport = [size.0 as f32, size.1 as f32];
-        self.push_uniform(&DrawUniform {
-            viewport,
-            ..DrawUniform::default()
-        });
         let full = IBox {
             x0: 0,
             y0: 0,
@@ -1817,21 +2099,64 @@ impl WgpuRenderer {
         };
         let mut main_ops = std::mem::take(&mut self.main_ops);
         let mut overlay_ops = std::mem::take(&mut self.overlay_ops);
-        main_ops.clear();
-        overlay_ops.clear();
-        if !cache_valid {
-            for layer in &frame.layers[..2] {
-                self.record_layer(&mut main_ops, frame, layer, data, full, viewport);
+
+        // Record once; if the mono glyph atlas grew mid-frame (at most twice
+        // over the process lifetime: 512² -> 1024² -> 2048²), re-record once
+        // against the newly grown atlas so every glyph in this frame is valid.
+        for attempt in 0..2 {
+            let mono_ver_before = self
+                .atlas
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .mono
+                .version;
+            self.uniforms.clear();
+            self.custom_draws.clear();
+            self.rects.clear();
+            self.lines.clear();
+            self.icons.clear();
+            self.rich_icons.clear();
+            self.tris.clear();
+            self.glyphs.clear();
+            self.push_uniform(&DrawUniform {
+                viewport,
+                ..DrawUniform::default()
+            });
+            main_ops.clear();
+            overlay_ops.clear();
+            if !cache_valid {
+                for layer in &frame.layers[..2] {
+                    self.record_layer(&mut main_ops, frame, layer, data, full, viewport);
+                }
             }
+            if has_overlay {
+                self.record_layer(
+                    &mut overlay_ops,
+                    frame,
+                    &frame.layers[2],
+                    data,
+                    full,
+                    viewport,
+                );
+            }
+            let mono_ver_after = self
+                .atlas
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .mono
+                .version;
+            if attempt == 0 && mono_ver_after != mono_ver_before {
+                continue;
+            }
+            break;
         }
-        self.record_layer(
-            &mut overlay_ops,
-            frame,
-            &frame.layers[2],
-            data,
-            full,
-            viewport,
-        );
+        self.sync_atlas_binds();
+
+        // Evict least-recently-used GPU chunks if any series grew past budget.
+        let frame_seq = self.frame_seq;
+        for s in self.series.values_mut() {
+            s.evict_unused(frame_seq);
+        }
 
         if self
             .uniform_buf
@@ -1864,9 +2189,55 @@ impl WgpuRenderer {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("ferrochart frame"),
             });
-        if let Some(cache) = &self.cache {
+        // Prepare native custom series inside the frame encoder so their
+        // compute passes share a single GPU submission with the render passes.
+        if !self.custom_draws.is_empty() {
+            let ctx = GpuSeriesCtx {
+                device: &self.device,
+                queue: &self.queue,
+                format: self.format,
+                viewport,
+                frame,
+            };
+            for &(plugin, ref c) in &self.custom_draws {
+                if let Some(series) = self.gpu_series.get_mut(plugin) {
+                    series.prepare_in_encoder(&ctx, &mut encoder, c, &data);
+                }
+            }
+        }
+        let c = frame.clear_color;
+        let clear = wgpu::Color {
+            r: f64::from(c.r) / 255.0,
+            g: f64::from(c.g) / 255.0,
+            b: f64::from(c.b) / 255.0,
+            a: f64::from(c.a) / 255.0,
+        };
+        if direct {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("ferrochart direct frame"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: target,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(clear),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            self.replay(&mut pass, &main_ops, size);
+            if has_overlay {
+                self.replay(&mut pass, &overlay_ops, size);
+            }
+            if let Some(cache) = &mut self.cache {
+                cache.revisions = None;
+            }
+        } else if let Some(cache) = &self.cache {
             if !cache_valid {
-                let c = frame.clear_color;
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("ferrochart main layers"),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -1874,12 +2245,7 @@ impl WgpuRenderer {
                         depth_slice: None,
                         resolve_target: None,
                         ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(wgpu::Color {
-                                r: f64::from(c.r) / 255.0,
-                                g: f64::from(c.g) / 255.0,
-                                b: f64::from(c.b) / 255.0,
-                                a: f64::from(c.a) / 255.0,
-                            }),
+                            load: wgpu::LoadOp::Clear(clear),
                             store: wgpu::StoreOp::Store,
                         },
                     })],
@@ -1910,10 +2276,12 @@ impl WgpuRenderer {
             pass.set_bind_group(0, &self.uniform_bind, &[0]);
             pass.set_bind_group(1, &cache.bind, &[]);
             pass.draw(0..3, 0..1);
-            self.replay(&mut pass, &overlay_ops, size);
+            if has_overlay {
+                self.replay(&mut pass, &overlay_ops, size);
+            }
         }
         self.queue.submit([encoder.finish()]);
-        if let Some(cache) = &mut self.cache {
+        if !direct && let Some(cache) = &mut self.cache {
             cache.revisions = Some(revisions);
         }
         self.main_ops = main_ops;

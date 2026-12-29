@@ -13,7 +13,7 @@ use ferrochart_core::chart::{
     ChartDataView, ChartEvent, ClickTarget, CrosshairPoint, PriceLineDragPhase, SeriesData,
     Transition, TransitionKind, WarningKind,
 };
-use ferrochart_core::data::{BarUpdate, OhlcColumns, SeriesId, ValueColumns};
+use ferrochart_core::data::{BarUpdate, OhlcColumns, SeriesId, StorageMode, ValueColumns};
 use ferrochart_core::frame::{Frame, Invalidation, Reveal, SeriesKind};
 use ferrochart_core::geom::{Css, PointPx, SizeCss};
 use ferrochart_core::interaction::{CrosshairMode, InputEvent, InputResult};
@@ -140,11 +140,23 @@ impl Scene for ChartScene {
         out: &mut Vec<(&'static str, JsValue)>,
     ) -> bool {
         let scene = &mut state.scene;
-        let mut events: Vec<ChartEvent> = scene
-            .chart
-            .drain_events()
-            .filter(|e| !matches!(e, ChartEvent::DrawingSync))
-            .collect();
+        let pointer = state.pointer;
+        let mut sync_posted = false;
+        for e in scene.chart.drain_events() {
+            if matches!(e, ChartEvent::DrawingSync) {
+                continue;
+            }
+            if matches!(e, ChartEvent::Sync(_)) {
+                sync_posted = true;
+            }
+            let name = event_name(&e);
+            // Skip allocating JS objects and calling Reflect::set when nobody
+            // is listening to this event.
+            if host.has_listener(name) {
+                let js = event_js(host, &scene.marker_objects, &e, pointer);
+                out.push((name, js));
+            }
+        }
         // Take the chart's drawing sync operations every frame: peers are
         // woken for each one, whether or not the page takes them.
         let mut ops = Vec::new();
@@ -158,20 +170,26 @@ impl Scene for ChartScene {
         }
         if posted && !scene.sync_ops_reported {
             scene.sync_ops_reported = true;
-            events.push(ChartEvent::DrawingSync);
+            if host.has_listener("drawingSync") {
+                let js = event_js(
+                    host,
+                    &scene.marker_objects,
+                    &ChartEvent::DrawingSync,
+                    pointer,
+                );
+                out.push(("drawingSync", js));
+            }
         }
-        let pointer = state.pointer;
-        out.extend(events.iter().map(|e| {
-            let js = event_js(host, &scene.marker_objects, e, pointer);
-            (event_name(e), js)
-        }));
-        posted || events.iter().any(|e| matches!(e, ChartEvent::Sync(_)))
+        posted || sync_posted
     }
 
     fn after_frame(host: &Rc<Shared>, now: f64) {
         // Side plots follow the price range just drawn, in this frame.
         let plots = match host.state.try_borrow_mut() {
             Ok(mut s) => {
+                if s.scene.side_plots.is_empty() {
+                    return;
+                }
                 s.scene.side_plots.retain(|p| p.strong_count() > 0);
                 s.scene.side_plots.clone()
             }
@@ -291,6 +309,11 @@ export interface ChartCreateOptions extends ChartLookOptions {
   /** While the system asks for reduced motion (`prefers-reduced-motion:
    *  reduce`), `beginTransition` switches at once. Default true. */
   respectReducedMotion?: boolean;
+  /** How OHLC(V) columns are stored: `'full'` (default, `f64`) or `'compact'`
+   *  (`f32` with directed rounding on high/low, ~43% less RAM). */
+  storageMode?: 'full' | 'compact';
+  /** Maximum number of bars retained on the time axis (newest bars are kept). */
+  maxBars?: number;
 }
 
 /** Options of `beginTransition`. */
@@ -767,6 +790,20 @@ impl FerroChart {
             Some(v) if v.is_finite() && v >= 1.0 => Some(Css(v as f32)),
             Some(_) => return Err(js_err("'maxBarSpacing' must be a number >= 1")),
         };
+        let storage_mode = match crate::js::opt_string(&options, "storageMode")?.as_deref() {
+            None | Some("full") => StorageMode::Full,
+            Some("compact") => StorageMode::Compact,
+            Some(other) => {
+                return Err(js_err(format!(
+                    "unknown storageMode '{other}' (expected 'full' or 'compact')"
+                )));
+            }
+        };
+        let max_bars = match crate::js::opt_f64(&options, "maxBars")? {
+            None => None,
+            Some(v) if v.is_finite() && v >= 1.0 && v.fract() == 0.0 => Some(v as usize),
+            Some(_) => return Err(js_err("'maxBars' must be a positive integer")),
+        };
         let look = crate::look::Look::default().applied(&options)?;
         let respect_reduced_motion =
             crate::js::opt_bool(&options, "respectReducedMotion")?.unwrap_or(true);
@@ -781,6 +818,8 @@ impl FerroChart {
             appearance: look.appearance,
             interaction: look.interaction,
             crosshair_style: look.crosshair,
+            storage_mode,
+            max_bars,
             ..defaults
         });
         let scene = ChartScene {

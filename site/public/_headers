@@ -9,15 +9,16 @@
 /_next/static/*
   Cache-Control: public, max-age=31536000, immutable
 
-# The engine: stable file names, so a short cache that both files share.
+# The engine: content-hashed via ?v= query by the site; safe to cache longer
+# and revalidate in the background.
 /wasm/*
-  Cache-Control: public, max-age=3600, must-revalidate
+  Cache-Control: public, max-age=86400, stale-while-revalidate=604800
 
 /pro/*
   Cache-Control: public, max-age=3600, must-revalidate
 
 /thumbs/*
-  Cache-Control: public, max-age=86400
+  Cache-Control: public, max-age=604800, stale-while-revalidate=2592000
 
 /og.png
   Cache-Control: public, max-age=86400

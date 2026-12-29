@@ -13,10 +13,13 @@ publish = false
 crate-type = ["cdylib", "rlib"]
 
 [features]
-default = ["text-browser"]
+default = ["text-browser", "webgl"]
 # Characters no bundled or fallback font has are drawn by the browser
 # (system CJK fonts, color emoji).
 text-browser = []
+# WebGL2 fallback (pulls in wgpu-core, naga and glow). Omit to build the
+# ultra-light WebGPU-only WASM bundle.
+webgl = ["ferrochart-render-wgpu/webgl"]
 
 [dependencies]
 ferrochart-core = { workspace = true, features = ["testing"] }
@@ -25,7 +28,7 @@ ferrochart-orderflow.workspace = true
 ferrochart-plot.workspace = true
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-ferrochart-render-wgpu = { workspace = true, features = ["webgl"] }
+ferrochart-render-wgpu.workspace = true
 ferrochart-text.workspace = true
 ferrochart-orderflow = { workspace = true, features = ["gpu"] }
 wgpu.workspace = true
@@ -69,7 +72,7 @@ web-sys = { workspace = true, features = [
 ] }
 
 [package.metadata.wasm-pack.profile.release]
-wasm-opt = ["-O3"]
+wasm-opt = ["-Oz"]
 
 [lints]
 workspace = true

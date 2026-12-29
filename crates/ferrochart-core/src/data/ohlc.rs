@@ -7,9 +7,28 @@
 //! mutates, so an error leaves both the series and the index unchanged.
 //!
 
-use super::lod::{ANCHOR, Lod, Raw};
+use super::lod::{ANCHOR, Lod, Raw, RawF32, f32_down, f32_up};
 use super::{ChangeLog, DeqColumn, IdxSpan, OhlcColumns, TimeIndex, Timestamp};
 use crate::error::{Error, Result};
+
+/// How OHLC(V) series columns are stored in memory.
+///
+/// # Examples
+///
+/// ```
+/// use ferrochart_core::data::StorageMode;
+///
+/// assert_eq!(StorageMode::default(), StorageMode::Full);
+/// ```
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum StorageMode {
+    /// Full `f64` columns at level 0 and LOD pyramid from level 2 (~58 B/bar for OHLCV).
+    #[default]
+    Full,
+    /// Compact `f32` columns at level 0 (directed rounding on `high`/`low`) and
+    /// LOD pyramid from level 3 (~33 B/bar for OHLCV; ~43% less RAM).
+    Compact,
+}
 
 /// How bars that violate `low <= min(open, close) <= max(open, close) <= high` are
 /// handled. The default is the same in debug and release builds.
@@ -197,31 +216,90 @@ struct ExtremesCache {
     result: Option<(f64, f64)>,
 }
 
+#[derive(Clone, Debug)]
+enum OhlcCols {
+    F64 {
+        open: DeqColumn<f64>,
+        high: DeqColumn<f64>,
+        low: DeqColumn<f64>,
+        close: DeqColumn<f64>,
+        volume: Option<DeqColumn<f64>>,
+    },
+    F32 {
+        open: DeqColumn<f32>,
+        high: DeqColumn<f32>,
+        low: DeqColumn<f32>,
+        close: DeqColumn<f32>,
+        volume: Option<DeqColumn<f32>>,
+    },
+}
+
+impl Default for OhlcCols {
+    fn default() -> Self {
+        Self::new(StorageMode::Full)
+    }
+}
+
+impl OhlcCols {
+    fn new(mode: StorageMode) -> Self {
+        match mode {
+            StorageMode::Full => Self::F64 {
+                open: DeqColumn::new(),
+                high: DeqColumn::new(),
+                low: DeqColumn::new(),
+                close: DeqColumn::new(),
+                volume: None,
+            },
+            StorageMode::Compact => Self::F32 {
+                open: DeqColumn::new(),
+                high: DeqColumn::new(),
+                low: DeqColumn::new(),
+                close: DeqColumn::new(),
+                volume: None,
+            },
+        }
+    }
+
+    fn mode(&self) -> StorageMode {
+        match self {
+            Self::F64 { .. } => StorageMode::Full,
+            Self::F32 { .. } => StorageMode::Compact,
+        }
+    }
+
+    fn len(&self) -> usize {
+        match self {
+            Self::F64 { open, .. } => open.len(),
+            Self::F32 { open, .. } => open.len(),
+        }
+    }
+
+    fn has_volume(&self) -> bool {
+        match self {
+            Self::F64 { volume, .. } => volume.is_some(),
+            Self::F32 { volume, .. } => volume.is_some(),
+        }
+    }
+}
+
+fn to_f32_col(src: &[f64], f: impl Fn(f64) -> f32) -> Result<DeqColumn<f32>> {
+    let mut out = Vec::new();
+    out.try_reserve_exact(src.len())
+        .map_err(|_| Error::OutOfMemory)?;
+    for &x in src {
+        out.push(f(x));
+    }
+    Ok(DeqColumn::from_vec(out))
+}
+
 /// Storage of one OHLC series (gap bars allowed).
 #[derive(Clone, Debug, Default)]
 pub(crate) struct OhlcStore {
     first: i64,
-    open: DeqColumn<f64>,
-    high: DeqColumn<f64>,
-    low: DeqColumn<f64>,
-    close: DeqColumn<f64>,
-    volume: Option<DeqColumn<f64>>,
+    cols: OhlcCols,
     lod: Lod,
     log: ChangeLog,
     extremes_cache: Option<ExtremesCache>,
-}
-
-macro_rules! raw {
-    ($s:expr) => {
-        Raw {
-            first: $s.first,
-            open: &$s.open,
-            high: &$s.high,
-            low: &$s.low,
-            close: &$s.close,
-            volume: $s.volume.as_deref(),
-        }
-    };
 }
 
 /// All columns must have the length of `open`; `time` too unless it is empty
@@ -309,8 +387,15 @@ pub(crate) fn check_columns(cols: &mut OhlcColumns, mode: ValidationMode) -> Res
 }
 
 impl OhlcStore {
+    pub fn with_mode(mode: StorageMode) -> Self {
+        Self {
+            cols: OhlcCols::new(mode),
+            ..Self::default()
+        }
+    }
+
     pub fn len(&self) -> usize {
-        self.open.len()
+        self.cols.len()
     }
 
     pub fn first(&self) -> i64 {
@@ -322,7 +407,7 @@ impl OhlcStore {
     }
 
     pub fn has_volume(&self) -> bool {
-        self.volume.is_some()
+        self.cols.has_volume()
     }
 
     pub fn log(&self) -> &ChangeLog {
@@ -336,14 +421,37 @@ impl OhlcStore {
     /// View of level `level` (0 or a built LOD level).
     pub fn level_view(&self, level: u8) -> Option<OhlcLevelView<'_>> {
         if level == 0 {
-            return Some(OhlcLevelView {
-                level,
-                first: self.first,
-                open: Column::F64(&self.open),
-                high: Column::F64(&self.high),
-                low: Column::F64(&self.low),
-                close: Column::F64(&self.close),
-                volume: self.volume.as_deref().map(Column::F64),
+            return Some(match &self.cols {
+                OhlcCols::F64 {
+                    open,
+                    high,
+                    low,
+                    close,
+                    volume,
+                } => OhlcLevelView {
+                    level,
+                    first: self.first,
+                    open: Column::F64(open),
+                    high: Column::F64(high),
+                    low: Column::F64(low),
+                    close: Column::F64(close),
+                    volume: volume.as_deref().map(Column::F64),
+                },
+                OhlcCols::F32 {
+                    open,
+                    high,
+                    low,
+                    close,
+                    volume,
+                } => OhlcLevelView {
+                    level,
+                    first: self.first,
+                    open: Column::F32(open),
+                    high: Column::F32(high),
+                    low: Column::F32(low),
+                    close: Column::F32(close),
+                    volume: volume.as_deref().map(Column::F32),
+                },
             });
         }
         let l = self.lod.level(level)?;
@@ -397,35 +505,97 @@ impl OhlcStore {
             cols.volume.as_deref_mut(),
             mode,
         )?;
+        let storage_mode = self.cols.mode();
+        let stored_cols = match storage_mode {
+            StorageMode::Full => {
+                let mut open = DeqColumn::from_vec(cols.open);
+                let mut high = DeqColumn::from_vec(cols.high);
+                let mut low = DeqColumn::from_vec(cols.low);
+                let mut close = DeqColumn::from_vec(cols.close);
+                let mut volume = cols.volume.map(DeqColumn::from_vec);
+                open.shrink_to_fit();
+                high.shrink_to_fit();
+                low.shrink_to_fit();
+                close.shrink_to_fit();
+                if let Some(v) = volume.as_mut() {
+                    v.shrink_to_fit();
+                }
+                OhlcCols::F64 {
+                    open,
+                    high,
+                    low,
+                    close,
+                    volume,
+                }
+            }
+            StorageMode::Compact => {
+                let open = to_f32_col(&cols.open, |x| x as f32)?;
+                let high = to_f32_col(
+                    &cols.high,
+                    |x| if x.is_nan() { f32::NAN } else { f32_up(x) },
+                )?;
+                let low = to_f32_col(
+                    &cols.low,
+                    |x| if x.is_nan() { f32::NAN } else { f32_down(x) },
+                )?;
+                let close = to_f32_col(&cols.close, |x| x as f32)?;
+                let volume = match cols.volume.as_deref() {
+                    Some(v) => Some(to_f32_col(v, |x| x as f32)?),
+                    None => None,
+                };
+                OhlcCols::F32 {
+                    open,
+                    high,
+                    low,
+                    close,
+                    volume,
+                }
+            }
+        };
         let mut next = Self {
             first,
-            open: DeqColumn::from_vec(cols.open),
-            high: DeqColumn::from_vec(cols.high),
-            low: DeqColumn::from_vec(cols.low),
-            close: DeqColumn::from_vec(cols.close),
-            volume: cols.volume.map(DeqColumn::from_vec),
+            cols: stored_cols,
             lod: Lod::default(),
             log: core::mem::take(&mut self.log),
             extremes_cache: None,
         };
-        next.lod = match Lod::build(&raw!(next)) {
+        let lod = match &next.cols {
+            OhlcCols::F64 {
+                open,
+                high,
+                low,
+                close,
+                volume,
+            } => Lod::build(&Raw {
+                first,
+                open,
+                high,
+                low,
+                close,
+                volume: volume.as_deref(),
+            }),
+            OhlcCols::F32 {
+                open,
+                high,
+                low,
+                close,
+                volume,
+            } => Lod::build_compact_f32(&RawF32 {
+                first,
+                open,
+                high,
+                low,
+                close,
+                volume: volume.as_deref(),
+            }),
+        };
+        next.lod = match lod {
             Ok(lod) => lod,
             Err(e) => {
                 self.log = next.log;
                 return Err(e);
             }
         };
-        for c in [
-            &mut next.open,
-            &mut next.high,
-            &mut next.low,
-            &mut next.close,
-        ] {
-            c.shrink_to_fit();
-        }
-        if let Some(v) = next.volume.as_mut() {
-            v.shrink_to_fit();
-        }
         next.log.replace();
         *self = next;
         Ok(repaired)
@@ -439,16 +609,43 @@ impl OhlcStore {
         }
     }
 
-    fn columns_mut(&mut self) -> impl Iterator<Item = &mut DeqColumn<f64>> {
-        [
-            Some(&mut self.open),
-            Some(&mut self.high),
-            Some(&mut self.low),
-            Some(&mut self.close),
-            self.volume.as_mut(),
-        ]
-        .into_iter()
-        .flatten()
+    fn update_lod(&mut self, span: IdxSpan) {
+        match &self.cols {
+            OhlcCols::F64 {
+                open,
+                high,
+                low,
+                close,
+                volume,
+            } => self.lod.update(
+                &Raw {
+                    first: self.first,
+                    open,
+                    high,
+                    low,
+                    close,
+                    volume: volume.as_deref(),
+                },
+                span,
+            ),
+            OhlcCols::F32 {
+                open,
+                high,
+                low,
+                close,
+                volume,
+            } => self.lod.update_f32(
+                &RawF32 {
+                    first: self.first,
+                    open,
+                    high,
+                    low,
+                    close,
+                    volume: volume.as_deref(),
+                },
+                span,
+            ),
+        }
     }
 
     /// Appends bars after the last one. Returns the number of repaired bars.
@@ -485,8 +682,35 @@ impl OhlcStore {
             cols.volume.as_deref_mut(),
             mode,
         )?;
-        for c in self.columns_mut() {
-            c.reserve_back(m)?;
+        match &mut self.cols {
+            OhlcCols::F64 {
+                open,
+                high,
+                low,
+                close,
+                volume,
+            } => {
+                for c in [open, high, low, close] {
+                    c.reserve_back(m)?;
+                }
+                if let Some(v) = volume.as_mut() {
+                    v.reserve_back(m)?;
+                }
+            }
+            OhlcCols::F32 {
+                open,
+                high,
+                low,
+                close,
+                volume,
+            } => {
+                for c in [open, high, low, close] {
+                    c.reserve_back(m)?;
+                }
+                if let Some(v) = volume.as_mut() {
+                    v.reserve_back(m)?;
+                }
+            }
         }
         self.lod.reserve(self.first, new_end)?;
         if let Some(index) = index {
@@ -495,18 +719,53 @@ impl OhlcStore {
         }
 
         // Reserved above: these cannot fail.
-        self.open.extend_back(&cols.open)?;
-        self.high.extend_back(&cols.high)?;
-        self.low.extend_back(&cols.low)?;
-        self.close.extend_back(&cols.close)?;
-        if let (Some(v), Some(src)) = (self.volume.as_mut(), cols.volume.as_deref()) {
-            v.extend_back(src)?;
+        match &mut self.cols {
+            OhlcCols::F64 {
+                open,
+                high,
+                low,
+                close,
+                volume,
+            } => {
+                open.extend_back(&cols.open)?;
+                high.extend_back(&cols.high)?;
+                low.extend_back(&cols.low)?;
+                close.extend_back(&cols.close)?;
+                if let (Some(v), Some(src)) = (volume.as_mut(), cols.volume.as_deref()) {
+                    v.extend_back(src)?;
+                }
+            }
+            OhlcCols::F32 {
+                open,
+                high,
+                low,
+                close,
+                volume,
+            } => {
+                for i in 0..m {
+                    open.push_back(cols.open[i] as f32)?;
+                    high.push_back(if cols.high[i].is_nan() {
+                        f32::NAN
+                    } else {
+                        f32_up(cols.high[i])
+                    })?;
+                    low.push_back(if cols.low[i].is_nan() {
+                        f32::NAN
+                    } else {
+                        f32_down(cols.low[i])
+                    })?;
+                    close.push_back(cols.close[i] as f32)?;
+                    if let (Some(v), Some(src)) = (volume.as_mut(), cols.volume.as_deref()) {
+                        v.push_back(src[i] as f32)?;
+                    }
+                }
+            }
         }
         let span = IdxSpan {
             start: new_end - to_i64(m),
             end: new_end,
         };
-        self.lod.update(&raw!(self), span);
+        self.update_lod(span);
         self.log.record(span);
         Ok(repaired)
     }
@@ -544,8 +803,35 @@ impl OhlcStore {
             cols.volume.as_deref_mut(),
             mode,
         )?;
-        for c in self.columns_mut() {
-            c.reserve_front(m)?;
+        match &mut self.cols {
+            OhlcCols::F64 {
+                open,
+                high,
+                low,
+                close,
+                volume,
+            } => {
+                for c in [open, high, low, close] {
+                    c.reserve_front(m)?;
+                }
+                if let Some(v) = volume.as_mut() {
+                    v.reserve_front(m)?;
+                }
+            }
+            OhlcCols::F32 {
+                open,
+                high,
+                low,
+                close,
+                volume,
+            } => {
+                for c in [open, high, low, close] {
+                    c.reserve_front(m)?;
+                }
+                if let Some(v) = volume.as_mut() {
+                    v.reserve_front(m)?;
+                }
+            }
         }
         self.lod.reserve(new_first, self.end())?;
         if let Some(index) = index {
@@ -553,19 +839,54 @@ impl OhlcStore {
             index.prepend(&cols.time)?; // validates the times, atomic
         }
 
-        self.open.extend_front(&cols.open)?;
-        self.high.extend_front(&cols.high)?;
-        self.low.extend_front(&cols.low)?;
-        self.close.extend_front(&cols.close)?;
-        if let (Some(v), Some(src)) = (self.volume.as_mut(), cols.volume.as_deref()) {
-            v.extend_front(src)?;
+        match &mut self.cols {
+            OhlcCols::F64 {
+                open,
+                high,
+                low,
+                close,
+                volume,
+            } => {
+                open.extend_front(&cols.open)?;
+                high.extend_front(&cols.high)?;
+                low.extend_front(&cols.low)?;
+                close.extend_front(&cols.close)?;
+                if let (Some(v), Some(src)) = (volume.as_mut(), cols.volume.as_deref()) {
+                    v.extend_front(src)?;
+                }
+            }
+            OhlcCols::F32 {
+                open,
+                high,
+                low,
+                close,
+                volume,
+            } => {
+                for i in (0..m).rev() {
+                    open.push_front(cols.open[i] as f32)?;
+                    high.push_front(if cols.high[i].is_nan() {
+                        f32::NAN
+                    } else {
+                        f32_up(cols.high[i])
+                    })?;
+                    low.push_front(if cols.low[i].is_nan() {
+                        f32::NAN
+                    } else {
+                        f32_down(cols.low[i])
+                    })?;
+                    close.push_front(cols.close[i] as f32)?;
+                    if let (Some(v), Some(src)) = (volume.as_mut(), cols.volume.as_deref()) {
+                        v.push_front(src[i] as f32)?;
+                    }
+                }
+            }
         }
         let span = IdxSpan {
             start: new_first,
             end: self.first,
         };
         self.first = new_first;
-        self.lod.update(&raw!(self), span);
+        self.update_lod(span);
         self.log.record(span);
         Ok(repaired)
     }
@@ -614,18 +935,51 @@ impl OhlcStore {
         else {
             return Err(Error::InvalidArgument("no bar at this index"));
         };
-        self.open[p] = bar.open;
-        self.high[p] = bar.high;
-        self.low[p] = bar.low;
-        self.close[p] = bar.close;
-        if let (Some(v), Some(x)) = (self.volume.as_mut(), bar.volume) {
-            v[p] = x;
+        match &mut self.cols {
+            OhlcCols::F64 {
+                open,
+                high,
+                low,
+                close,
+                volume,
+            } => {
+                open[p] = bar.open;
+                high[p] = bar.high;
+                low[p] = bar.low;
+                close[p] = bar.close;
+                if let (Some(v), Some(x)) = (volume.as_mut(), bar.volume) {
+                    v[p] = x;
+                }
+            }
+            OhlcCols::F32 {
+                open,
+                high,
+                low,
+                close,
+                volume,
+            } => {
+                open[p] = bar.open as f32;
+                high[p] = if bar.high.is_nan() {
+                    f32::NAN
+                } else {
+                    f32_up(bar.high)
+                };
+                low[p] = if bar.low.is_nan() {
+                    f32::NAN
+                } else {
+                    f32_down(bar.low)
+                };
+                close[p] = bar.close as f32;
+                if let (Some(v), Some(x)) = (volume.as_mut(), bar.volume) {
+                    v[p] = x as f32;
+                }
+            }
         }
         let span = IdxSpan {
             start: j,
             end: j + 1,
         };
-        self.lod.update(&raw!(self), span);
+        self.update_lod(span);
         self.log.record(span);
         Ok(repaired)
     }
@@ -638,10 +992,54 @@ impl OhlcStore {
         if n == 0 {
             return;
         }
-        for c in self.columns_mut() {
-            c.truncate_ends(0, n);
+        match &mut self.cols {
+            OhlcCols::F64 {
+                open,
+                high,
+                low,
+                close,
+                volume,
+            } => {
+                open.truncate_ends(0, n);
+                high.truncate_ends(0, n);
+                low.truncate_ends(0, n);
+                close.truncate_ends(0, n);
+                if let Some(v) = volume.as_mut() {
+                    v.truncate_ends(0, n);
+                }
+                self.lod.truncate(&Raw {
+                    first: self.first,
+                    open,
+                    high,
+                    low,
+                    close,
+                    volume: volume.as_deref(),
+                });
+            }
+            OhlcCols::F32 {
+                open,
+                high,
+                low,
+                close,
+                volume,
+            } => {
+                open.truncate_ends(0, n);
+                high.truncate_ends(0, n);
+                low.truncate_ends(0, n);
+                close.truncate_ends(0, n);
+                if let Some(v) = volume.as_mut() {
+                    v.truncate_ends(0, n);
+                }
+                self.lod.truncate_f32(&RawF32 {
+                    first: self.first,
+                    open,
+                    high,
+                    low,
+                    close,
+                    volume: volume.as_deref(),
+                });
+            }
         }
-        self.lod.truncate(&raw!(self));
         self.extremes_cache = None;
         let end = self.end();
         // Empty: only the generation moves.
@@ -700,19 +1098,37 @@ impl OhlcStore {
     /// for gap bars.
     pub fn bar_at(&self, j: i64) -> Option<[f64; 4]> {
         let p = usize::try_from(j.checked_sub(self.first)?).ok()?;
-        let bar = [
-            *self.open.get(p)?,
-            *self.high.get(p)?,
-            *self.low.get(p)?,
-            *self.close.get(p)?,
-        ];
+        let bar = match &self.cols {
+            OhlcCols::F64 {
+                open,
+                high,
+                low,
+                close,
+                ..
+            } => [*open.get(p)?, *high.get(p)?, *low.get(p)?, *close.get(p)?],
+            OhlcCols::F32 {
+                open,
+                high,
+                low,
+                close,
+                ..
+            } => [
+                f64::from(*open.get(p)?),
+                f64::from(*high.get(p)?),
+                f64::from(*low.get(p)?),
+                f64::from(*close.get(p)?),
+            ],
+        };
         (!is_gap_bar(bar[0], bar[1], bar[2], bar[3])).then_some(bar)
     }
 
     /// Volume of the bar at logical index `j`.
     pub fn volume_at(&self, j: i64) -> Option<f64> {
         let p = usize::try_from(j.checked_sub(self.first)?).ok()?;
-        self.volume.as_ref()?.get(p).copied()
+        match &self.cols {
+            OhlcCols::F64 { volume, .. } => volume.as_ref()?.get(p).copied(),
+            OhlcCols::F32 { volume, .. } => volume.as_ref()?.get(p).copied().map(f64::from),
+        }
     }
 
     /// Minimum low and maximum high over logical indices `from..to`, cached by
@@ -725,10 +1141,45 @@ impl OhlcStore {
             return c.result;
         }
         // Ranges of gap bars only have no extremes.
-        let result = self
-            .lod
-            .extremes(&raw!(self), from, to)
-            .filter(|(lo, hi)| lo.is_finite() && hi.is_finite());
+        let result = match &self.cols {
+            OhlcCols::F64 {
+                open,
+                high,
+                low,
+                close,
+                volume,
+            } => self.lod.extremes(
+                &Raw {
+                    first: self.first,
+                    open,
+                    high,
+                    low,
+                    close,
+                    volume: volume.as_deref(),
+                },
+                from,
+                to,
+            ),
+            OhlcCols::F32 {
+                open,
+                high,
+                low,
+                close,
+                volume,
+            } => self.lod.extremes_f32(
+                &RawF32 {
+                    first: self.first,
+                    open,
+                    high,
+                    low,
+                    close,
+                    volume: volume.as_deref(),
+                },
+                from,
+                to,
+            ),
+        }
+        .filter(|(lo, hi)| lo.is_finite() && hi.is_finite());
         self.extremes_cache = Some(ExtremesCache {
             from,
             to,
@@ -741,7 +1192,11 @@ impl OhlcStore {
     /// Heap bytes held by the series (columns and LOD).
     pub fn heap_bytes(&self) -> usize {
         let cols = 4 + usize::from(self.has_volume());
-        cols * self.len() * core::mem::size_of::<f64>() + self.lod.heap_bytes()
+        let elem = match &self.cols {
+            OhlcCols::F64 { .. } => core::mem::size_of::<f64>(),
+            OhlcCols::F32 { .. } => core::mem::size_of::<f32>(),
+        };
+        cols * self.len() * elem + self.lod.heap_bytes()
     }
 }
 
@@ -844,12 +1299,10 @@ mod tests {
     }
 
     fn snapshot(s: &OhlcStore, index: &TimeIndex) -> (Vec<f64>, Vec<i64>, i64, u64) {
-        (
-            s.close.to_vec(),
-            index.times().to_vec(),
-            s.first,
-            s.log.generation(),
-        )
+        let closes = (s.first()..s.end())
+            .map(|j| s.bar_at(j).map_or(f64::NAN, |b| b[3]))
+            .collect();
+        (closes, index.times().to_vec(), s.first, s.log.generation())
     }
 
     #[test]
@@ -902,7 +1355,7 @@ mod tests {
             s.append(Some(&mut index), bad, ValidationMode::Repair),
             Ok(1)
         );
-        assert_eq!(s.high[3], 4.0);
+        assert_eq!(s.bar_at(3).unwrap()[1], 4.0);
     }
 
     #[test]
@@ -920,7 +1373,7 @@ mod tests {
             s.update_last(&mut index, tick, ValidationMode::Reject),
             Ok((DataChange::UpdateLast, 0))
         );
-        assert_eq!(s.close[2], 8.0);
+        assert_eq!(s.bar_at(2).unwrap()[3], 8.0);
         tick.time = 40;
         assert_eq!(
             s.update_last(&mut index, tick, ValidationMode::Reject),
@@ -951,5 +1404,148 @@ mod tests {
         s.replace(&mut index, cols(&[1], &[1.0]), ValidationMode::Reject)
             .unwrap();
         assert_eq!(s.log().changes_since(synced), super::super::DataDelta::Full);
+    }
+
+    #[test]
+    fn compact_storage_mode_bounds_and_ops() {
+        let mut s = OhlcStore::with_mode(StorageMode::Compact);
+        let mut index = TimeIndex::new();
+        let n = 1_000usize;
+        let times: Vec<i64> = (0..n).map(|i| (i as i64) * 60_000).collect();
+        let closes: Vec<f64> = (0..n)
+            .map(|i| 100.123_456_789 + (i as f64) * 0.01)
+            .collect();
+        s.replace(&mut index, cols(&times, &closes), ValidationMode::Reject)
+            .unwrap();
+        assert_eq!(s.len(), n);
+        // Directed rounding guarantees stored [low, high] always encloses true [low, high].
+        for (i, &orig_c) in closes.iter().enumerate() {
+            let [o, h, l, c] = s.bar_at(i as i64).unwrap();
+            assert!(h >= orig_c + 1.0);
+            assert!(l <= orig_c - 1.0);
+            assert!((o - orig_c).abs() < 1e-4);
+            assert!((c - orig_c).abs() < 1e-4);
+        }
+        // Compact LOD starts at level 3 (level 2 is absent).
+        assert!(s.level_view(2).is_none());
+        assert!(s.level_view(3).is_some());
+        let (lo, hi) = s.extremes(0, n as i64).unwrap();
+        assert!(lo <= closes[0] - 1.0);
+        assert!(hi >= closes[n - 1] + 1.0);
+
+        // Append, update_last, prepend, truncate_back all work in Compact mode.
+        s.update_last(
+            &mut index,
+            BarUpdate {
+                time: times[n - 1],
+                open: 150.0,
+                high: 160.0,
+                low: 140.0,
+                close: 155.0,
+                volume: Some(42.0),
+            },
+            ValidationMode::Reject,
+        )
+        .unwrap();
+        assert_eq!(
+            s.bar_at((n - 1) as i64).unwrap(),
+            [150.0, 160.0, 140.0, 155.0]
+        );
+        s.prepend(
+            Some(&mut index),
+            cols(&[-120_000, -60_000], &[98.0, 99.0]),
+            ValidationMode::Reject,
+        )
+        .unwrap();
+        assert_eq!(s.first(), -2);
+        assert_eq!(s.len(), n + 2);
+        s.truncate_back(5);
+        assert_eq!(s.len(), n - 3);
+        // Compact storage uses much less memory per bar than Full (f64 = 40 B + LOD).
+        let bytes_per_bar = s.heap_bytes() as f64 / s.len() as f64;
+        assert!(bytes_per_bar < 30.0, "got {bytes_per_bar:.2} B/bar");
+    }
+
+    #[test]
+    fn chart_max_bars_window_retains_newest_and_preserves_indices() {
+        use crate::chart::{SeriesData, SeriesOptions};
+        use crate::frame::SeriesKind;
+        use crate::geom::SizeCss;
+        use crate::testing::MonoMeasurer;
+        use crate::{Chart, ChartOptions};
+
+        let mut chart = Chart::new(ChartOptions {
+            storage_mode: StorageMode::Compact,
+            max_bars: Some(50),
+            ..ChartOptions::default()
+        });
+        chart.resize(SizeCss { w: 800.0, h: 400.0 }, 1.0);
+        let pane = chart.main_pane();
+        let id = chart
+            .add_series(pane, SeriesKind::Candlestick, SeriesOptions::default())
+            .unwrap();
+        let times: Vec<i64> = (0..200).map(|i| i * 60_000).collect();
+        let closes: Vec<f64> = (0..200).map(|i| 100.0 + f64::from(i)).collect();
+        chart
+            .set_data(id, SeriesData::Ohlc(cols(&times, &closes)))
+            .unwrap();
+        assert_eq!(chart.data_view().time_index().len(), 50);
+        assert_eq!(
+            chart.data_view().time_index().time_at(0),
+            Some(150 * 60_000)
+        );
+
+        // Appending 10 more bars keeps the window at 50 and rebases first_index to 10.
+        let more_t: Vec<i64> = (200..210).map(|i| i * 60_000).collect();
+        let more_c: Vec<f64> = (200..210).map(|i| 100.0 + f64::from(i)).collect();
+        chart
+            .append(id, SeriesData::Ohlc(cols(&more_t, &more_c)))
+            .unwrap();
+        assert_eq!(chart.data_view().time_index().len(), 50);
+        assert_eq!(chart.data_view().time_index().first_index(), 10);
+        assert_eq!(
+            chart.data_view().time_index().time_at(10),
+            Some(160 * 60_000)
+        );
+        assert_eq!(
+            chart.data_view().time_index().time_at(59),
+            Some(209 * 60_000)
+        );
+
+        // Real-time update on the last bar does not shrink or shift the window.
+        chart
+            .update_last(
+                id,
+                BarUpdate {
+                    time: 209 * 60_000,
+                    open: 309.0,
+                    high: 312.0,
+                    low: 307.0,
+                    close: 311.0,
+                    volume: Some(5.0),
+                },
+            )
+            .unwrap();
+        assert_eq!(chart.data_view().time_index().len(), 50);
+        assert_eq!(chart.data_view().time_index().first_index(), 10);
+
+        // Appending one new bar via update_last advances the window by 1.
+        chart
+            .update_last(
+                id,
+                BarUpdate {
+                    time: 210 * 60_000,
+                    open: 311.0,
+                    high: 315.0,
+                    low: 310.0,
+                    close: 314.0,
+                    volume: Some(6.0),
+                },
+            )
+            .unwrap();
+        assert_eq!(chart.data_view().time_index().len(), 50);
+        assert_eq!(chart.data_view().time_index().first_index(), 11);
+        chart.build_frame(0.0, &MonoMeasurer);
+        assert!(!chart.frame().layers[1].cmds.is_empty());
     }
 }

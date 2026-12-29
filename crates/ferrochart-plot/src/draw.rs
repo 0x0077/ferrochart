@@ -174,11 +174,13 @@ impl Column {
 
 /// A sorted line with more points than pixel columns: per column, the
 /// first, lowest, highest and last points, so the output does not
-/// grow with the data.
+/// grow with the data. Uses [`crate::mark::LineLod`] with galloping column
+/// boundaries when available for O(W log(N/W)) decimation.
 fn decimated_line(
     m: &MarkEntry,
     (i0, i1): (usize, usize),
     (mx, my): (PxMap, PxMap),
+    positive_y: bool,
     pts: &mut Vec<PointPx>,
     b: &mut FrameBuilder<'_>,
     stroke: StrokeStyle,
@@ -188,6 +190,79 @@ fn decimated_line(
         x: clamp_px(mx.px(d.x[i])),
         y: clamp_px(my.px(d.y[i])),
     };
+    if let Some(lod) = &m.line_lod {
+        let mut i = i0;
+        while i < i1 {
+            let x0 = clamp_px(mx.px(d.x[i]));
+            let y0 = d.y[i];
+            if !(x0.is_finite() && my.has_px(y0)) {
+                flush(b, pts, stroke);
+                i += 1;
+                continue;
+            }
+            let cx = x0.floor() as i64;
+            // Find the end of pixel column `cx` using exponential galloping +
+            // binary search (O(log(points_in_column))).
+            let mut step = 1_usize;
+            while i + step < i1 {
+                let x = clamp_px(mx.px(d.x[i + step]));
+                if !x.is_finite() || x.floor() as i64 != cx {
+                    break;
+                }
+                step <<= 1;
+            }
+            let mut lo = i + (step >> 1);
+            let mut hi = (i + step).min(i1);
+            while lo < hi {
+                let mid = lo + ((hi - lo) >> 1);
+                let x = clamp_px(mx.px(d.x[mid]));
+                if x.is_finite() && x.floor() as i64 == cx {
+                    lo = mid + 1;
+                } else {
+                    hi = mid;
+                }
+            }
+            let col_end = lo;
+            if col_end - i >= 8
+                && col_end <= lod.len
+                && let Some((lo_i, hi_i)) = lod.extremes(&d.y, i, col_end, positive_y)
+            {
+                let c = Column {
+                    x: cx,
+                    first: i,
+                    lo: (lo_i, d.y[lo_i]),
+                    hi: (hi_i, d.y[hi_i]),
+                    last: col_end - 1,
+                };
+                c.emit(point, pts);
+                i = col_end;
+                continue;
+            }
+            // Short column or contains a gap: exact per-point scan.
+            let mut col: Option<Column> = None;
+            for k in i..col_end {
+                let y = d.y[k];
+                if !my.has_px(y) {
+                    if let Some(c) = col.take() {
+                        c.emit(point, pts);
+                    }
+                    flush(b, pts, stroke);
+                    continue;
+                }
+                match col.as_mut() {
+                    Some(c) => c.add(k, y),
+                    None => col = Some(Column::new(cx, k, y)),
+                }
+            }
+            if let Some(c) = col {
+                c.emit(point, pts);
+            }
+            i = col_end;
+        }
+        flush(b, pts, stroke);
+        return;
+    }
+
     let mut col: Option<Column> = None;
     for i in i0..i1 {
         let (x, y) = (clamp_px(mx.px(d.x[i])), d.y[i]);
@@ -228,7 +303,16 @@ fn line(ctx: &Ctx<'_>, m: &MarkEntry, s: &mut Scratch, frame: &mut Frame) {
     let mut b = FrameBuilder::new(frame, LayerId::Main);
     s.pts.clear();
     if decimate {
-        decimated_line(m, (i0, i1), (mx, my), &mut s.pts, &mut b, stroke);
+        let positive_y = ya.opts.kind == crate::axis::AxisKind::Log;
+        decimated_line(
+            m,
+            (i0, i1),
+            (mx, my),
+            positive_y,
+            &mut s.pts,
+            &mut b,
+            stroke,
+        );
         return;
     }
     let mut prev: Option<PointPx> = None;
@@ -286,12 +370,12 @@ fn overlaps(a: RectPx, b: RectPx) -> bool {
 fn scatter(ctx: &Ctx<'_>, m: &MarkEntry, s: &mut Scratch, frame: &mut Frame) {
     let d = &m.data;
     let ya = ctx.axis(m.opts.y_axis);
-    let (i0, i1) = visible_range(&d.x, m.x_sorted, ctx.x.view);
     let default_css = if m.opts.point_size.0 > 0.0 {
         m.opts.point_size.0
     } else {
         DEFAULT_POINT_CSS
     };
+    let default_px = ctx.px(Css(default_css));
     let diameter = |i: usize| {
         let c = d
             .size
@@ -303,23 +387,116 @@ fn scatter(ctx: &Ctx<'_>, m: &MarkEntry, s: &mut Scratch, frame: &mut Frame) {
         ctx.px(Css(c))
     };
     let (mx, my) = (ctx.x.point_map(), ya.point_map());
-    let mut b = FrameBuilder::new(frame, LayerId::Main);
-    for i in i0..i1 {
-        let p = PointPx {
-            x: clamp_px(mx.px(d.x[i])),
-            y: clamp_px(my.px(d.y[i])),
-        };
-        let size = diameter(i);
-        if size > 0.0 && near_plot(ctx.plot, p, size * 0.5) {
-            b.icon(IconInst {
-                pos: p,
-                size: Px(size),
-                icon: m.opts.icon,
-                color: m.point_color(i),
-                ..Default::default()
-            });
+    // GPU-resident fast path: emit one affine `DrawCmd::Scatter` referencing
+    // the pre-packed data-relative buffer in `frame.pools.scatter_points`.
+    if let Some(batch) = m.scatter_batch
+        && let (Some((sx, ox)), Some((sy, oy))) = (mx.affine(batch.x_ref), my.affine(batch.y_ref))
+    {
+        if batch.span.len > 0 {
+            frame.push_cmd(
+                LayerId::Main,
+                ferrochart_core::frame::DrawCmd::Scatter(ferrochart_core::frame::ScatterDraw {
+                    id: u64::from(m.id.0),
+                    generation: batch.generation,
+                    scale: [sx, sy],
+                    offset: [ox, oy],
+                    points: batch.span,
+                }),
+            );
+        }
+    } else {
+        let (i0, i1) = visible_range(&d.x, m.x_sorted, ctx.x.view);
+        let plot = ctx.plot;
+        let icon_kind = m.opts.icon;
+        let start_idx = frame.pools.icons.len();
+        if d.size.is_none() && d.color.is_none() && d.value.is_none() {
+            if default_px > 0.0 {
+                let r = default_px * 0.5;
+                let (x_lo, x_hi) = (plot.x - r, plot.right() + r);
+                let (y_lo, y_hi) = (plot.y - r, plot.bottom() + r);
+                let color = m.color();
+                let xs = &d.x[i0..i1];
+                let ys = &d.y[i0..i1];
+                let size = Px(default_px);
+                for (&xv, &yv) in xs.iter().zip(ys) {
+                    let x = clamp_px(mx.px(xv));
+                    if !(x >= x_lo && x <= x_hi) {
+                        continue;
+                    }
+                    let y = clamp_px(my.px(yv));
+                    if !(y >= y_lo && y <= y_hi) {
+                        continue;
+                    }
+                    frame.pools.icons.push(IconInst {
+                        pos: PointPx { x, y },
+                        size,
+                        icon: icon_kind,
+                        color,
+                        image: None,
+                        border: Rgba::default(),
+                        border_width: Px(0.0),
+                    });
+                }
+            }
+        } else if d.size.is_none() {
+            if default_px > 0.0 {
+                let r = default_px * 0.5;
+                let (x_lo, x_hi) = (plot.x - r, plot.right() + r);
+                let (y_lo, y_hi) = (plot.y - r, plot.bottom() + r);
+                let size = Px(default_px);
+                for i in i0..i1 {
+                    let x = clamp_px(mx.px(d.x[i]));
+                    if !(x >= x_lo && x <= x_hi) {
+                        continue;
+                    }
+                    let y = clamp_px(my.px(d.y[i]));
+                    if !(y >= y_lo && y <= y_hi) {
+                        continue;
+                    }
+                    frame.pools.icons.push(IconInst {
+                        pos: PointPx { x, y },
+                        size,
+                        icon: icon_kind,
+                        color: m.point_color(i),
+                        image: None,
+                        border: Rgba::default(),
+                        border_width: Px(0.0),
+                    });
+                }
+            }
+        } else {
+            for i in i0..i1 {
+                let p = PointPx {
+                    x: clamp_px(mx.px(d.x[i])),
+                    y: clamp_px(my.px(d.y[i])),
+                };
+                let size = diameter(i);
+                if size > 0.0 && near_plot(plot, p, size * 0.5) {
+                    frame.pools.icons.push(IconInst {
+                        pos: p,
+                        size: Px(size),
+                        icon: icon_kind,
+                        color: m.point_color(i),
+                        image: None,
+                        border: Rgba::default(),
+                        border_width: Px(0.0),
+                    });
+                }
+            }
+        }
+        let added = frame.pools.icons.len() - start_idx;
+        if added > 0 {
+            frame.push_cmd(
+                LayerId::Main,
+                ferrochart_core::frame::DrawCmd::Icon(ferrochart_core::geom::Span {
+                    start: u32::try_from(start_idx).unwrap_or(u32::MAX),
+                    len: u32::try_from(added).unwrap_or(0),
+                }),
+            );
         }
     }
+    let (i0, i1) = visible_range(&d.x, m.x_sorted, ctx.x.view);
+    let mut b = FrameBuilder::new(frame, LayerId::Main);
     let Some(labels) = d.label.as_ref() else {
         return;
     };

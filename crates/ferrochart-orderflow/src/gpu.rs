@@ -71,6 +71,10 @@ pub struct HeatmapGpu {
     series: Vec<(SeriesId, SeriesGpu)>,
     /// Cells interleaved for upload.
     scratch: Vec<[u32; 2]>,
+    /// Column start offsets (raw + coarse) for upload.
+    col_start_scratch: Vec<u32>,
+    /// Packed layout (`items` + `level_band` + `row_band`) for one-shot upload.
+    layout_scratch: Vec<u32>,
 }
 
 impl core::fmt::Debug for HeatmapGpu {
@@ -262,10 +266,11 @@ fn bytes<T>(n: usize) -> u64 {
 }
 
 impl HeatmapGpu {
-    /// Uploads the cells changed since the last sync; returns whether a
+    /// Uploads raw and coarse LOD cells when changed; returns whether a
     /// buffer was replaced.
     fn upload_cells(
         scratch: &mut Vec<[u32; 2]>,
+        col_start_scratch: &mut Vec<u32>,
         s: &mut SeriesGpu,
         ctx: &GpuSeriesCtx<'_>,
         draw: &CustomDraw,
@@ -273,14 +278,22 @@ impl HeatmapGpu {
         heatmap: &Heatmap,
     ) -> bool {
         let (col_start, level, a, _) = heatmap.grid().raw();
+        let (c_start, c_level, c_a) = heatmap.grid().coarse_raw();
         let (cols, cells) = (col_start.len(), level.len());
+        let (c_cols, c_cells) = (c_start.len(), c_level.len());
+        let total_cols = cols + c_cols;
+        let total_cells = cells + c_cells;
         let mut from = match s.synced.map(|g| data.changes_since(draw.series, g)) {
             None | Some(DataDelta::Full) => 0,
             Some(DataDelta::None) => cols,
             Some(DataDelta::Range(span)) => usize::try_from(span.start.max(0)).unwrap_or(0),
         };
-        let mut replaced = s.cells.reserve(ctx.device, bytes::<[u32; 2]>(cells.max(1)));
-        replaced |= s.col_start.reserve(ctx.device, bytes::<u32>(cols + 1));
+        let mut replaced = s
+            .cells
+            .reserve(ctx.device, bytes::<[u32; 2]>(total_cells.max(1)));
+        replaced |= s
+            .col_start
+            .reserve(ctx.device, bytes::<u32>(total_cols + 1));
         if replaced {
             from = 0;
         }
@@ -293,10 +306,17 @@ impl HeatmapGpu {
         }
         let first_cell = col_start.get(from).map_or(cells, |&c| c as usize);
         scratch.clear();
+        scratch.reserve((cells - first_cell) + c_cells);
         scratch.extend(
             level[first_cell..]
                 .iter()
                 .zip(&a[first_cell..])
+                .map(|(&l, &v)| [l.cast_unsigned(), v.to_bits()]),
+        );
+        scratch.extend(
+            c_level
+                .iter()
+                .zip(c_a)
                 .map(|(&l, &v)| [l.cast_unsigned(), v.to_bits()]),
         );
         if !scratch.is_empty() {
@@ -306,28 +326,28 @@ impl HeatmapGpu {
                 bytemuck::cast_slice(scratch),
             );
         }
-        if from < cols {
-            ctx.queue.write_buffer(
-                col_buf,
-                bytes::<u32>(from),
-                bytemuck::cast_slice(&col_start[from..]),
-            );
-        }
-        // The end of the last column.
-        let total = u32::try_from(cells).unwrap_or(u32::MAX);
-        ctx.queue
-            .write_buffer(col_buf, bytes::<u32>(cols), bytemuck::cast_slice(&[total]));
+        col_start_scratch.clear();
+        col_start_scratch.reserve((cols - from) + c_cols + 1);
+        col_start_scratch.extend_from_slice(&col_start[from..]);
+        let base = u32::try_from(cells).unwrap_or(u32::MAX);
+        col_start_scratch.extend(c_start.iter().map(|&off| base.saturating_add(off)));
+        col_start_scratch.push(u32::try_from(total_cells).unwrap_or(u32::MAX));
+        ctx.queue.write_buffer(
+            col_buf,
+            bytes::<u32>(from),
+            bytemuck::cast_slice(col_start_scratch),
+        );
         replaced
-    }
-}
-
-impl GpuSeries for HeatmapGpu {
-    fn kind(&self) -> &'static str {
-        HEATMAP_KIND
     }
 
     #[allow(clippy::too_many_lines)]
-    fn prepare(&mut self, ctx: &GpuSeriesCtx<'_>, draw: &CustomDraw, data: &ChartDataView<'_>) {
+    fn prepare_impl(
+        &mut self,
+        ctx: &GpuSeriesCtx<'_>,
+        encoder: Option<&mut wgpu::CommandEncoder>,
+        draw: &CustomDraw,
+        data: &ChartDataView<'_>,
+    ) {
         if self.pipes.as_ref().is_none_or(|p| p.format != ctx.format) {
             self.pipes = Some(Pipes::new(ctx.device, ctx.format));
             for (_, s) in &mut self.series {
@@ -355,7 +375,7 @@ impl GpuSeries for HeatmapGpu {
         let Some(l) = heatmap.layout() else {
             return;
         };
-        let (ncols, nlevels, bands) = (l.col_px.len(), l.level_band.len(), l.band_rows.len());
+        let (ncols, nlevels, bands) = (l.items.len(), l.level_band.len(), l.band_rows.len());
         if !l.valid || ncols == 0 || bands == 0 {
             return;
         }
@@ -365,14 +385,22 @@ impl GpuSeries for HeatmapGpu {
             return;
         }
 
-        let mut replaced = Self::upload_cells(&mut self.scratch, s, ctx, draw, *data, heatmap);
+        let mut replaced = Self::upload_cells(
+            &mut self.scratch,
+            &mut self.col_start_scratch,
+            s,
+            ctx,
+            draw,
+            *data,
+            heatmap,
+        );
 
-        // Layout: column pixel ranges, level bands, row bands.
-        let off_level = 2 * ncols;
+        // Layout: pack draw items `[col_id, p0, p1]`, level bands, and row bands
+        // into one contiguous staging buffer so only a single queue upload runs.
+        let off_level = 3 * ncols;
         let off_row = off_level + nlevels;
-        replaced |= s
-            .layout
-            .reserve(ctx.device, bytes::<u32>(off_row + l.row_band.len()));
+        let total_words = off_row + l.row_band.len();
+        replaced |= s.layout.reserve(ctx.device, bytes::<u32>(total_words));
         replaced |= s.grid.reserve(ctx.device, grid_bytes);
         replaced |= s.uniform.reserve(ctx.device, bytes::<u32>(UNIFORM_WORDS));
         let (Some(cells), Some(cols), Some(layout), Some(grid), Some(uniform)) = (
@@ -384,24 +412,22 @@ impl GpuSeries for HeatmapGpu {
         ) else {
             return;
         };
+        self.layout_scratch.clear();
+        self.layout_scratch.reserve(total_words);
+        self.layout_scratch
+            .extend_from_slice(bytemuck::cast_slice(&l.items));
+        self.layout_scratch
+            .extend_from_slice(bytemuck::cast_slice(&l.level_band));
+        self.layout_scratch
+            .extend_from_slice(bytemuck::cast_slice(&l.row_band));
         ctx.queue
-            .write_buffer(layout, 0, bytemuck::cast_slice(&l.col_px));
-        ctx.queue.write_buffer(
-            layout,
-            bytes::<u32>(off_level),
-            bytemuck::cast_slice(&l.level_band),
-        );
-        ctx.queue.write_buffer(
-            layout,
-            bytes::<u32>(off_row),
-            bytemuck::cast_slice(&l.row_band),
-        );
+            .write_buffer(layout, 0, bytemuck::cast_slice(&self.layout_scratch));
 
         let stops = heatmap.options().colors.stops;
         let mut u = [0_u32; UNIFORM_WORDS];
         let f = f32::to_bits;
         u[..16].copy_from_slice(&[
-            u32::try_from(l.first).unwrap_or(u32::MAX),
+            0,
             ncols as u32,
             l.level_lo.cast_unsigned(),
             nlevels as u32,
@@ -447,25 +473,50 @@ impl GpuSeries for HeatmapGpu {
             return;
         };
 
-        let mut encoder = ctx
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("heatmap aggregate"),
-            });
-        encoder.clear_buffer(grid, 0, Some(grid_bytes));
-        {
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+        let record = |enc: &mut wgpu::CommandEncoder| {
+            enc.clear_buffer(grid, 0, Some(grid_bytes));
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("heatmap aggregate"),
                 timestamp_writes: None,
             });
             pass.set_pipeline(&pipes.aggregate);
             pass.set_bind_group(0, aggregate, &[]);
-            // 64 columns per workgroup.
+            // 64 items per workgroup.
             let groups = (ncols as u32).div_ceil(64);
             pass.dispatch_workgroups(groups.min(MAX_GROUPS), groups.div_ceil(MAX_GROUPS), 1);
+        };
+        if let Some(enc) = encoder {
+            record(enc);
+        } else {
+            let mut enc = ctx
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("heatmap aggregate"),
+                });
+            record(&mut enc);
+            ctx.queue.submit([enc.finish()]);
         }
-        ctx.queue.submit([encoder.finish()]);
         s.active = true;
+    }
+}
+
+impl GpuSeries for HeatmapGpu {
+    fn kind(&self) -> &'static str {
+        HEATMAP_KIND
+    }
+
+    fn prepare(&mut self, ctx: &GpuSeriesCtx<'_>, draw: &CustomDraw, data: &ChartDataView<'_>) {
+        self.prepare_impl(ctx, None, draw, data);
+    }
+
+    fn prepare_in_encoder(
+        &mut self,
+        ctx: &GpuSeriesCtx<'_>,
+        encoder: &mut wgpu::CommandEncoder,
+        draw: &CustomDraw,
+        data: &ChartDataView<'_>,
+    ) {
+        self.prepare_impl(ctx, Some(encoder), draw, data);
     }
 
     fn draw(&self, pass: &mut wgpu::RenderPass<'_>, draw: &CustomDraw) {

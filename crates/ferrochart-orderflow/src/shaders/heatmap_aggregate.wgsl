@@ -27,26 +27,26 @@ struct U {
 @group(0) @binding(1) var<storage, read> cells: array<vec2<u32>>;
 // Per column: index of its first cell; one more entry: the cell count.
 @group(0) @binding(2) var<storage, read> col_start: array<u32>;
-// [p0, p1) per visible column, then the band of each level, then the band
-// of each plot row (-1: none).
+// Per draw item: [col_id, p0, p1) (col_id < raw_cols: raw column; >= raw_cols:
+// coarse 16-column LOD block), then the band of each level, then the band of
+// each plot row (-1: none).
 @group(0) @binding(3) var<storage, read> pixel_map: array<u32>;
 // Band × pixel column maxima.
 @group(0) @binding(4) var<storage, read_write> grid: array<atomic<u32>>;
 
-// One invocation per visible column (columns hold few cells: trades, or
-// a book's levels).
+// One invocation per visible draw item (raw column or coarse 16-column block).
 @compute @workgroup_size(64)
 fn aggregate(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) li: u32) {
     let col = (wg.x + wg.y * 65535u) * 64u + li;
     if (col >= u.ncols) {
         return;
     }
-    let p0 = pixel_map[2u * col];
-    let p1 = pixel_map[2u * col + 1u];
+    let point = pixel_map[3u * col];
+    let p0 = pixel_map[3u * col + 1u];
+    let p1 = pixel_map[3u * col + 2u];
     if (p0 >= p1) {
         return;
     }
-    let point = u.first_col + col;
     let s = col_start[point];
     let e = col_start[point + 1u];
     for (var k = s; k < e; k += 1u) {

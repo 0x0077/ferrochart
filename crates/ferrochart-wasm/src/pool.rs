@@ -214,32 +214,40 @@ impl FerroChart {
             }
         }
         if made.is_none() && (mode == "auto" || mode == "webgl2") {
-            let canvas: HtmlCanvasElement = web_sys::window()
-                .and_then(|w| w.document())
-                .ok_or_else(|| js_err("no document"))?
-                .create_element("canvas")
-                .map_err(|_| js_err("could not create a canvas"))?
-                .dyn_into()
-                .map_err(|_| js_err("could not create a canvas"))?;
-            canvas.set_width(1);
-            canvas.set_height(1);
-            let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
-            desc.backends = wgpu::Backends::GL;
-            let instance = wgpu::Instance::new(desc);
-            match instance.create_surface(wgpu::SurfaceTarget::Canvas(canvas.clone())) {
-                Ok(surface) => match GpuContext::request(instance, Some(&surface)).await {
-                    Ok(ctx) => {
-                        let surface = SharedSurface::new(&ctx, surface, SizePx { w: 1.0, h: 1.0 })
-                            .map_err(js_err)?;
-                        let gl = Rc::new(GlCanvas {
-                            canvas,
-                            surface: RefCell::new(surface),
-                        });
-                        made = Some((ctx, "webgl2", Some(gl)));
-                    }
+            #[cfg(feature = "webgl")]
+            {
+                let canvas: HtmlCanvasElement = web_sys::window()
+                    .and_then(|w| w.document())
+                    .ok_or_else(|| js_err("no document"))?
+                    .create_element("canvas")
+                    .map_err(|_| js_err("could not create a canvas"))?
+                    .dyn_into()
+                    .map_err(|_| js_err("could not create a canvas"))?;
+                canvas.set_width(1);
+                canvas.set_height(1);
+                let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+                desc.backends = wgpu::Backends::GL;
+                let instance = wgpu::Instance::new(desc);
+                match instance.create_surface(wgpu::SurfaceTarget::Canvas(canvas.clone())) {
+                    Ok(surface) => match GpuContext::request(instance, Some(&surface)).await {
+                        Ok(ctx) => {
+                            let surface =
+                                SharedSurface::new(&ctx, surface, SizePx { w: 1.0, h: 1.0 })
+                                    .map_err(js_err)?;
+                            let gl = Rc::new(GlCanvas {
+                                canvas,
+                                surface: RefCell::new(surface),
+                            });
+                            made = Some((ctx, "webgl2", Some(gl)));
+                        }
+                        Err(_) => errors.push("WebGL2 is not available"),
+                    },
                     Err(_) => errors.push("WebGL2 is not available"),
-                },
-                Err(_) => errors.push("WebGL2 is not available"),
+                }
+            }
+            #[cfg(not(feature = "webgl"))]
+            {
+                errors.push("WebGL2 is not included in the WebGPU-only build");
             }
         }
         let Some((ctx, backend, gl)) = made else {

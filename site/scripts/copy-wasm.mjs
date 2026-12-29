@@ -11,6 +11,7 @@ const VENDORED = new URL('../vendor/wasm/', import.meta.url);
 const PKG = existsSync(VENDORED) ? VENDORED : new URL('../../crates/ferrochart-wasm/pkg/', import.meta.url);
 const OUT = new URL('../public/wasm/', import.meta.url);
 const FILES = ['ferrochart_wasm.js', 'ferrochart_wasm_bg.wasm'];
+const OPTIONAL_FILES = ['ferrochart_wasm_webgpu.js', 'ferrochart_wasm_webgpu_bg.wasm'];
 
 try {
   await access(new URL(FILES[1], PKG));
@@ -20,6 +21,9 @@ try {
 }
 await mkdir(OUT, { recursive: true });
 for (const f of FILES) await copyFile(new URL(f, PKG), new URL(f, OUT));
+for (const f of OPTIONAL_FILES) {
+  if (existsSync(new URL(f, PKG))) await copyFile(new URL(f, PKG), new URL(f, OUT));
+}
 // The trading tools (@ferrochart/core/trading, /trading-trigger) are plain JavaScript.
 for (const f of ['trading.js', 'trading-trigger.js']) {
   const from = existsSync(VENDORED) ? new URL(f, VENDORED) : new URL(`../../crates/ferrochart-wasm/js/${f}`, import.meta.url);

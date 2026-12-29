@@ -426,6 +426,13 @@ impl<S: Scene> Host<S> {
         Ok(())
     }
 
+    /// Whether at least one listener is registered for `event`.
+    pub(crate) fn has_listener(&self, event: &str) -> bool {
+        self.listeners
+            .try_borrow()
+            .is_ok_and(|l| l.iter().any(|(n, _)| n == event))
+    }
+
     /// Removes a listener added with `listen`.
     pub(crate) fn unlisten(&self, event: &str, callback: &Function) -> Result<(), JsError> {
         self.listeners
@@ -1212,19 +1219,26 @@ async fn gpu(
         }
     }
     if mode == "auto" || mode == "webgl2" {
-        let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
-        desc.backends = wgpu::Backends::GL;
-        let instance = wgpu::Instance::new(desc);
-        match instance.create_surface(wgpu::SurfaceTarget::Canvas(canvas.clone())) {
-            Ok(surface) => match GpuContext::request(instance, Some(&surface)).await {
-                Ok(ctx) => {
-                    let renderer =
-                        WgpuRenderer::with_surface(&ctx, surface, size).map_err(js_err)?;
-                    return Ok((ctx, renderer, "webgl2"));
-                }
+        #[cfg(feature = "webgl")]
+        {
+            let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+            desc.backends = wgpu::Backends::GL;
+            let instance = wgpu::Instance::new(desc);
+            match instance.create_surface(wgpu::SurfaceTarget::Canvas(canvas.clone())) {
+                Ok(surface) => match GpuContext::request(instance, Some(&surface)).await {
+                    Ok(ctx) => {
+                        let renderer =
+                            WgpuRenderer::with_surface(&ctx, surface, size).map_err(js_err)?;
+                        return Ok((ctx, renderer, "webgl2"));
+                    }
+                    Err(_) => errors.push("WebGL2 is not available"),
+                },
                 Err(_) => errors.push("WebGL2 is not available"),
-            },
-            Err(_) => errors.push("WebGL2 is not available"),
+            }
+        }
+        #[cfg(not(feature = "webgl"))]
+        {
+            errors.push("WebGL2 is not included in the WebGPU-only build");
         }
     }
     if errors.is_empty() {

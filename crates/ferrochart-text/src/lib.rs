@@ -27,7 +27,7 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::str::Chars;
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
 use ab_glyph::{Font, FontArc, FontVec, GlyphId, PxScale, ScaleFont, point};
 use unicode_segmentation::{Graphemes, UnicodeSegmentation};
@@ -94,6 +94,7 @@ impl LineMetrics {
     }
 }
 
+#[derive(Clone)]
 struct LoadedFont {
     font: FontArc,
     /// Advances of ASCII characters at a font size of 1 px.
@@ -357,9 +358,13 @@ impl fmt::Debug for TextEngine {
 impl TextEngine {
     /// An engine with the bundled font as font 0.
     pub fn new() -> Self {
-        let fonts = ab_glyph::FontRef::try_from_slice(BUNDLED_FONT)
-            .map(|f| vec![LoadedFont::new(FontArc::new(f))])
-            .unwrap_or_default();
+        static BUNDLED: OnceLock<Option<LoadedFont>> = OnceLock::new();
+        let bundled = BUNDLED.get_or_init(|| {
+            ab_glyph::FontRef::try_from_slice(BUNDLED_FONT)
+                .ok()
+                .map(|f| LoadedFont::new(FontArc::new(f)))
+        });
+        let fonts = bundled.iter().cloned().collect();
         Self {
             fonts,
             fallbacks: Vec::new(),

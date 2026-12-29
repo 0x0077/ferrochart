@@ -98,6 +98,7 @@ pub(crate) struct Pipelines {
     pub glyphs: wgpu::RenderPipeline,
     pub glyphs_color: wgpu::RenderPipeline,
     pub icons: wgpu::RenderPipeline,
+    pub scatter: wgpu::RenderPipeline,
     pub icons_rich: wgpu::RenderPipeline,
     pub triangles: wgpu::RenderPipeline,
     pub composite: wgpu::RenderPipeline,
@@ -327,6 +328,18 @@ impl Pipelines {
                 &plain,
                 &prims,
                 "vs_icon",
+                "fs_icon",
+                &[Some(instances(
+                    core::mem::size_of::<IconInstance>() as u64,
+                    &ICON_ATTRS,
+                ))],
+                blend,
+            ),
+            scatter: make(
+                "ferrochart scatter",
+                &plain,
+                &prims,
+                "vs_scatter",
                 "fs_icon",
                 &[Some(instances(
                     core::mem::size_of::<IconInstance>() as u64,

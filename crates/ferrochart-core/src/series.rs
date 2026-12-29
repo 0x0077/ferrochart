@@ -14,8 +14,8 @@ use crate::data::lod::Lod;
 use crate::data::ohlc::{OhlcStore, check_columns};
 use crate::data::value::{ValueStore, check_values, densify};
 use crate::data::{
-    BarUpdate, ChangeLog, DataChange, OhlcColumns, OhlcLevelView, SeriesMapping, TimeIndex,
-    Timestamp, ValidationMode, ValueColumns,
+    BarUpdate, ChangeLog, DataChange, OhlcColumns, OhlcLevelView, SeriesMapping, StorageMode,
+    TimeIndex, Timestamp, ValidationMode, ValueColumns,
 };
 use crate::error::{Error, Result};
 use crate::frame::SeriesKind;
@@ -53,6 +53,64 @@ impl SeriesData {
         match self {
             Self::Ohlc(c) => &c.time,
             Self::Value(c) => &c.time,
+        }
+    }
+
+    /// Keeps only the newest `limit` points (no-op if already `<= limit`).
+    pub(crate) fn keep_last(&mut self, limit: usize) {
+        if limit == 0 {
+            return;
+        }
+        let trim_vec = |v: &mut Vec<f64>, drop_n: usize| {
+            if drop_n < v.len() {
+                v.drain(..drop_n);
+                v.shrink_to_fit();
+            }
+        };
+        match self {
+            Self::Ohlc(c) => {
+                let n = c.time.len();
+                if n <= limit {
+                    return;
+                }
+                // Only trim when all columns have matching length; otherwise let
+                // validation return the usual `LengthMismatch` error.
+                if c.open.len() != n
+                    || c.high.len() != n
+                    || c.low.len() != n
+                    || c.close.len() != n
+                    || c.volume.as_ref().is_some_and(|v| v.len() != n)
+                {
+                    return;
+                }
+                let drop_n = n - limit;
+                c.time.drain(..drop_n);
+                c.time.shrink_to_fit();
+                trim_vec(&mut c.open, drop_n);
+                trim_vec(&mut c.high, drop_n);
+                trim_vec(&mut c.low, drop_n);
+                trim_vec(&mut c.close, drop_n);
+                if let Some(v) = c.volume.as_mut() {
+                    trim_vec(v, drop_n);
+                }
+            }
+            Self::Value(c) => {
+                let n = c.time.len();
+                if n <= limit {
+                    return;
+                }
+                if c.value.len() != n || c.color.as_ref().is_some_and(|k| k.len() != n) {
+                    return;
+                }
+                let drop_n = n - limit;
+                c.time.drain(..drop_n);
+                c.time.shrink_to_fit();
+                trim_vec(&mut c.value, drop_n);
+                if let Some(k) = c.color.as_mut() {
+                    k.drain(..drop_n);
+                    k.shrink_to_fit();
+                }
+            }
         }
     }
 
@@ -436,12 +494,16 @@ fn dense_with_anchor(
 
 impl Store {
     pub(crate) fn for_kind(kind: SeriesKind) -> Self {
+        Self::for_kind_with_mode(kind, StorageMode::Full)
+    }
+
+    pub(crate) fn for_kind_with_mode(kind: SeriesKind, mode: StorageMode) -> Self {
         match kind {
             SeriesKind::HeikinAshi => Self::HeikinAshi {
-                raw: OhlcStore::default(),
-                ha: OhlcStore::default(),
+                raw: OhlcStore::with_mode(mode),
+                ha: OhlcStore::with_mode(mode),
             },
-            k if is_ohlc_kind(k) => Self::Ohlc(OhlcStore::default()),
+            k if is_ohlc_kind(k) => Self::Ohlc(OhlcStore::with_mode(mode)),
             k if is_value_kind(k) => Self::Value(ValueStore::default()),
             _ => Self::None,
         }

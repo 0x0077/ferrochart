@@ -370,6 +370,174 @@ fn finite(v: f64) -> Option<(f64, f64)> {
 /// quarter stops of the default scales are exact).
 const LUT_LEN: usize = 1025;
 
+/// A compact power-of-4 min/max index pyramid over `y[0..len]` for sorted lines,
+/// allowing `decimated_line` to summarize large pixel columns in O(log(span))
+/// with bit-identical first-occurrence tie breaking.
+#[derive(Clone, Debug)]
+pub(crate) struct LineLod {
+    /// Number of leading points covered (`n.saturating_sub(1)`, so `update_last`
+    /// keeps the pyramid valid).
+    pub len: usize,
+    /// `levels[lvl]` stores `(lo_idx, hi_idx)` per bucket of `4^(lvl + 1)`
+    /// points. `lo_idx == u32::MAX` marks a bucket containing a non-finite `y`.
+    levels: Vec<Vec<(u32, u32)>>,
+}
+
+impl LineLod {
+    /// Minimum points before building the pyramid pays off.
+    const MIN_POINTS: usize = 2048;
+
+    pub fn build(y: &[f64], len: usize) -> Option<Self> {
+        let len = len.min(y.len());
+        if len < Self::MIN_POINTS || u32::try_from(len).is_err() {
+            return None;
+        }
+        let mut levels: Vec<Vec<(u32, u32)>> = Vec::with_capacity(8);
+        // Level 0: buckets of 4 points.
+        let n0 = len / 4;
+        let mut cur = Vec::with_capacity(n0);
+        for b in 0..n0 {
+            let base = b * 4;
+            let (y0, y1, y2, y3) = (y[base], y[base + 1], y[base + 2], y[base + 3]);
+            if !(y0.is_finite() && y1.is_finite() && y2.is_finite() && y3.is_finite()) {
+                cur.push((u32::MAX, u32::MAX));
+                continue;
+            }
+            let mut lo_i = base;
+            let mut lo_v = y0;
+            let mut hi_i = base;
+            let mut hi_v = y0;
+            for (off, v) in [(1, y1), (2, y2), (3, y3)] {
+                if v < lo_v {
+                    lo_v = v;
+                    lo_i = base + off;
+                }
+                if v > hi_v {
+                    hi_v = v;
+                    hi_i = base + off;
+                }
+            }
+            cur.push((lo_i as u32, hi_i as u32));
+        }
+        levels.push(cur);
+        while levels.last().is_some_and(|l| l.len() >= 4) {
+            let prev = &levels[levels.len() - 1];
+            let m = prev.len() / 4;
+            let mut next = Vec::with_capacity(m);
+            for b in 0..m {
+                let base = b * 4;
+                let children = &prev[base..base + 4];
+                if children.iter().any(|&(lo, _)| lo == u32::MAX) {
+                    next.push((u32::MAX, u32::MAX));
+                    continue;
+                }
+                let (mut lo_i, mut hi_i) = (children[0].0 as usize, children[0].1 as usize);
+                let (mut lo_v, mut hi_v) = (y[lo_i], y[hi_i]);
+                for &(c_lo, c_hi) in &children[1..] {
+                    let (cli, chi) = (c_lo as usize, c_hi as usize);
+                    let (clv, chv) = (y[cli], y[chi]);
+                    if clv < lo_v {
+                        lo_v = clv;
+                        lo_i = cli;
+                    }
+                    if chv > hi_v {
+                        hi_v = chv;
+                        hi_i = chi;
+                    }
+                }
+                next.push((lo_i as u32, hi_i as u32));
+            }
+            levels.push(next);
+        }
+        Some(Self { len, levels })
+    }
+
+    /// Returns `Some((lo_idx, hi_idx))` (first occurrence on ties) across
+    /// `start..end` (`end <= self.len`) when every `y` in the range is finite
+    /// (and `> 0.0` if `positive_only`); returns `None` if any gap occurs so
+    /// the caller can fall back to the exact per-point scan.
+    pub fn extremes(
+        &self,
+        y: &[f64],
+        start: usize,
+        end: usize,
+        positive_only: bool,
+    ) -> Option<(usize, usize)> {
+        if start >= end || end > self.len {
+            return None;
+        }
+        let mut lo_i = usize::MAX;
+        let mut lo_v = f64::INFINITY;
+        let mut hi_i = usize::MAX;
+        let mut hi_v = f64::NEG_INFINITY;
+
+        let mut cur = start;
+        let max_lvl = self.levels.len();
+        while cur < end {
+            // Pick the highest aligned level whose bucket fits inside `cur..end`.
+            let rem = end - cur;
+            let mut chosen: Option<(usize, usize)> = None;
+            let mut step = 4_usize;
+            for lvl in 0..max_lvl {
+                if rem < step || (cur & (step - 1)) != 0 {
+                    break;
+                }
+                chosen = Some((lvl, step));
+                step <<= 2;
+            }
+            if let Some((lvl, span)) = chosen {
+                let shift = (lvl + 1) * 2;
+                let (b_lo, b_hi) = self.levels[lvl][cur >> shift];
+                if b_lo == u32::MAX {
+                    return None;
+                }
+                let (li, hi) = (b_lo as usize, b_hi as usize);
+                let (lv, hv) = (y[li], y[hi]);
+                if positive_only && lv <= 0.0 {
+                    return None;
+                }
+                if lv < lo_v || lo_i == usize::MAX {
+                    lo_v = lv;
+                    lo_i = li;
+                }
+                if hv > hi_v || hi_i == usize::MAX {
+                    hi_v = hv;
+                    hi_i = hi;
+                }
+                cur += span;
+            } else {
+                // Advance to next multiple of 4 or `end`.
+                let next = ((cur + 4) & !3).min(end);
+                while cur < next {
+                    let v = y[cur];
+                    if !v.is_finite() || (positive_only && v <= 0.0) {
+                        return None;
+                    }
+                    if v < lo_v || lo_i == usize::MAX {
+                        lo_v = v;
+                        lo_i = cur;
+                    }
+                    if v > hi_v || hi_i == usize::MAX {
+                        hi_v = v;
+                        hi_i = cur;
+                    }
+                    cur += 1;
+                }
+            }
+        }
+        Some((lo_i, hi_i))
+    }
+}
+
+/// Cached GPU-ready scatter point span in [`ferrochart_core::frame::FramePools::scatter_points`].
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ScatterBatch {
+    pub generation: u64,
+    pub x_ref: f64,
+    pub y_ref: f64,
+    pub span: ferrochart_core::geom::Span,
+}
+
 /// A mark and its data.
 
 #[derive(Clone, Debug)]
@@ -402,6 +570,10 @@ pub(crate) struct MarkEntry {
     /// areas with unsorted x); the last point is checked on its own so
     /// `update_last` leaves the index valid.
     pub grid: Option<GridIndex>,
+    /// Min/max index pyramid for fast decimation of large sorted lines.
+    pub line_lod: Option<LineLod>,
+    /// Cached data-relative scatter batch in `FramePools::scatter_points`.
+    pub scatter_batch: Option<ScatterBatch>,
     /// Largest finite value of the size column (CSS px), as of the last
     /// `refresh_full`.
     pub max_size: f32,
@@ -427,6 +599,8 @@ impl MarkEntry {
             lut: Vec::new(),
             cell: (1.0, 1.0),
             grid: None,
+            line_lod: None,
+            scatter_batch: None,
             max_size: 0.0,
             cat_x: 0,
             cat_y: 0,
@@ -546,6 +720,11 @@ impl MarkEntry {
         let n = self.data.len().saturating_sub(1);
         self.grid = if indexed {
             GridIndex::build(&self.data.x, &self.data.y, n)
+        } else {
+            None
+        };
+        self.line_lod = if self.kind == MarkKind::Line && self.x_sorted {
+            LineLod::build(&self.data.y, n)
         } else {
             None
         };

@@ -292,6 +292,22 @@ impl CpuRenderer {
                     self.draw_icon(pm, icon, icon.image.and_then(|id| icons.get(id)));
                 }
             }
+            DrawCmd::Scatter(sc) => {
+                for pt in pools.scatter_points.get(sc.points.range()).unwrap_or(&[]) {
+                    let pos = PointPx {
+                        x: (pt.dx * sc.scale[0] + sc.offset[0]).clamp(-1.0e7, 1.0e7),
+                        y: (pt.dy * sc.scale[1] + sc.offset[1]).clamp(-1.0e7, 1.0e7),
+                    };
+                    let icon = IconInst {
+                        pos,
+                        size: Px(pt.size),
+                        icon: pt.icon,
+                        color: pt.color,
+                        ..Default::default()
+                    };
+                    self.draw_icon(pm, &icon, None);
+                }
+            }
             // Unbalanced pops are ignored. No native kinds are declared here,
             // so core never sends a custom draw.
             DrawCmd::PopClip | DrawCmd::Custom(_) => {}

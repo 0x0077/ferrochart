@@ -8,9 +8,25 @@ cd "$(dirname "$0")/.."
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
 
 . scripts/release-env.sh
-(cd crates/ferrochart-wasm && wasm-pack build --release --target web)
+(
+    cd crates/ferrochart-wasm
+    CARGO_PROFILE_RELEASE_OPT_LEVEL=z \
+    CARGO_PROFILE_RELEASE_PANIC=abort \
+    wasm-pack build --release --target web
+    # Ultra-light WebGPU-only bundle (omits wgpu-core, naga and glow).
+    CARGO_PROFILE_RELEASE_OPT_LEVEL=z \
+    CARGO_PROFILE_RELEASE_PANIC=abort \
+    wasm-pack build --release --target web \
+        --out-name ferrochart_wasm_webgpu \
+        --out-dir pkg-webgpu \
+        -- --no-default-features --features text-browser
+)
 
 pkg=crates/ferrochart-wasm/pkg
+for f in ferrochart_wasm_webgpu.js ferrochart_wasm_webgpu_bg.wasm ferrochart_wasm_webgpu.d.ts ferrochart_wasm_webgpu_bg.wasm.d.ts; do
+    cp "crates/ferrochart-wasm/pkg-webgpu/$f" "$pkg/$f"
+done
+rm -rf crates/ferrochart-wasm/pkg-webgpu
 cp LICENSE-APACHE "$pkg/"
 # lightweight-charts compatibility layer: '@ferrochart/core/lightweight-charts'.
 # The entry point (index.js: init on first create) is hand-written too.
@@ -38,6 +54,10 @@ const out = {
   types: 'index.d.ts',
   exports: {
     '.': { types: './index.d.ts', default: './index.js' },
+    './webgpu': {
+      types: './ferrochart_wasm_webgpu.d.ts',
+      default: './ferrochart_wasm_webgpu.js',
+    },
     './lightweight-charts': {
       types: './lightweight-charts.d.ts',
       default: './lightweight-charts.js',
@@ -49,6 +69,10 @@ const out = {
   files: [
     ...new Set([
       ...p.files,
+      'ferrochart_wasm_webgpu.js',
+      'ferrochart_wasm_webgpu_bg.wasm',
+      'ferrochart_wasm_webgpu.d.ts',
+      'ferrochart_wasm_webgpu_bg.wasm.d.ts',
       'index.js',
       'index.d.ts',
       'lightweight-charts.js',
@@ -69,6 +93,9 @@ EOF
 scripts/check-shipped.sh "$pkg"
 
 wasm="$pkg/ferrochart_wasm_bg.wasm"
-printf 'wasm: %s bytes, %s bytes gzip (P7 budget 1572864)\n' \
+wasm_webgpu="$pkg/ferrochart_wasm_webgpu_bg.wasm"
+printf 'wasm (full):   %s bytes, %s bytes gzip (P7 budget 1572864)\n' \
     "$(wc -c < "$wasm" | tr -d ' ')" "$(gzip -9 -c "$wasm" | wc -c | tr -d ' ')"
+printf 'wasm (webgpu): %s bytes, %s bytes gzip\n' \
+    "$(wc -c < "$wasm_webgpu" | tr -d ' ')" "$(gzip -9 -c "$wasm_webgpu" | wc -c | tr -d ' ')"
 (cd "$pkg" && npm pack --dry-run 2>&1 | sed -n '/Tarball Contents/,$p')

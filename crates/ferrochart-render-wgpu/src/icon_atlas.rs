@@ -25,11 +25,13 @@ pub(crate) struct IconAtlas {
 
 impl IconAtlas {
     pub(crate) fn new(device: &wgpu::Device) -> Self {
-        let (texture, view) = Self::texture(device, MIN_SIDE);
+        // Start with a 1×1 placeholder (4 bytes) so charts without custom icons
+        // do not allocate a 1 MB RGBA8 texture.
+        let (texture, view) = Self::texture(device, 1);
         Self {
             texture,
             view,
-            side: MIN_SIDE,
+            side: 0,
             tiles: HashMap::new(),
             free: Vec::new(),
             next: 0,
@@ -83,10 +85,13 @@ impl IconAtlas {
             return false;
         }
         self.generation = Some(icons.generation());
+        if icons.is_empty() && self.tiles.is_empty() {
+            return false;
+        }
         let mut replaced = false;
         let need = u32::try_from(icons.len()).unwrap_or(u32::MAX);
         if need > self.capacity() {
-            let mut side = self.side;
+            let mut side = self.side.max(MIN_SIDE);
             while side < MAX_SIDE && (side / TILE) * (side / TILE) < need {
                 side *= 2;
             }

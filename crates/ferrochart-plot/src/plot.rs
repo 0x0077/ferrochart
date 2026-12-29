@@ -105,6 +105,7 @@ pub struct PlotLayout {
 /// assert!(!plot.frame().layers[1].cmds.is_empty());
 /// # Ok::<(), ferrochart_core::Error>(())
 /// ```
+#[allow(clippy::struct_excessive_bools)]
 pub struct Plot {
     pub(crate) theme: Theme,
     pub(crate) hover_highlight: bool,
@@ -130,6 +131,9 @@ pub struct Plot {
     /// Scale of marks colored by value without their own scale.
     /// Stack membership or stacked data changed: stack extents need refreshing.
     stacks_dirty: bool,
+    /// Scatter data/style/dpr changed: `frame.pools.scatter_points` needs rebuilding.
+    scatter_dirty: bool,
+    scatter_gen: u64,
     /// Gradual display; `None` draws everything.
     reveal: Option<Reveal>,
 }
@@ -171,6 +175,8 @@ impl Plot {
             events: Vec::with_capacity(16),
             input: Interaction::default(),
             stacks_dirty: false,
+            scatter_dirty: false,
+            scatter_gen: 0,
             reveal: None,
         }
     }
@@ -196,6 +202,9 @@ impl Plot {
         };
         #[allow(clippy::float_cmp)] // exact: unchanged values
         if size != self.size || dpr != self.dpr {
+            if dpr != self.dpr {
+                self.scatter_dirty = true;
+            }
             self.size = size;
             self.dpr = dpr;
             self.invalidation = Invalidation::Full;
@@ -209,6 +218,7 @@ impl Plot {
         for (k, m) in self.marks.iter_mut().enumerate() {
             m.auto_color = palette(&self.theme, k);
         }
+        self.scatter_dirty = true;
         self.invalidation = Invalidation::Full;
     }
 
@@ -377,6 +387,7 @@ impl Plot {
         m.opts = options;
         m.refresh_full();
         self.stacks_dirty = true;
+        self.scatter_dirty = true;
         self.invalidation = Invalidation::Full;
         Ok(())
     }
@@ -411,6 +422,7 @@ impl Plot {
         m.data = data;
         m.refresh_full();
         self.stacks_dirty = true;
+        self.scatter_dirty = true;
         self.invalidation = Invalidation::Full;
         Ok(())
     }
@@ -456,6 +468,7 @@ impl Plot {
         }
         m.refresh_full();
         self.stacks_dirty = true;
+        self.scatter_dirty = true;
         self.invalidation = Invalidation::Full;
         Ok(())
     }
@@ -473,7 +486,13 @@ impl Plot {
     /// `UnknownId`; `InvalidArgument` if the mark has no data or `x` is not
     /// finite.
     pub fn update_last(&mut self, id: MarkId, point: MarkPoint) -> Result<()> {
-        let m = self.entry_mut(id)?;
+        let dpr = self.dpr;
+        let idx = self
+            .marks
+            .iter()
+            .position(|m| m.id == id)
+            .ok_or(Error::UnknownId)?;
+        let m = &mut self.marks[idx];
         let n = m.data.len();
         if n == 0 {
             return Err(Error::InvalidArgument("the mark has no data"));
@@ -499,6 +518,44 @@ impl Plot {
         }
         m.refresh_last();
         let stacked = m.opts.stack.is_some();
+        if m.kind == MarkKind::Scatter
+            && let Some(mut batch) = m.scatter_batch
+        {
+            let default_css = if m.opts.point_size.0 > 0.0 {
+                m.opts.point_size.0
+            } else {
+                6.0
+            };
+            let sz_css = m
+                .data
+                .size
+                .as_ref()
+                .and_then(|c| c.get(i))
+                .copied()
+                .filter(|v| v.is_finite() && *v >= 0.0)
+                .unwrap_or(default_css);
+            let sz_px = sz_css * dpr;
+            let color = m.point_color(i);
+            let icon = m.opts.icon;
+            let slot = batch.span.start as usize + i;
+            if batch.span.len as usize == n
+                && point.y.is_finite()
+                && sz_px > 0.0
+                && let Some(dst) = self.frame.pools.scatter_points.get_mut(slot)
+            {
+                *dst = ferrochart_core::frame::ScatterPoint {
+                    dx: (point.x - batch.x_ref) as f32,
+                    dy: (point.y - batch.y_ref) as f32,
+                    size: sz_px,
+                    icon,
+                    color,
+                };
+                batch.generation = batch.generation.wrapping_add(1);
+                m.scatter_batch = Some(batch);
+            } else {
+                m.scatter_batch = None;
+            }
+        }
         self.stacks_dirty |= stacked;
         self.invalidation = self.invalidation.max(Invalidation::Data);
         Ok(())
@@ -517,6 +574,7 @@ impl Plot {
             .ok_or(Error::UnknownId)?;
         self.marks.remove(k);
         self.stacks_dirty = true;
+        self.scatter_dirty = true;
         self.invalidation = Invalidation::Full;
         Ok(())
     }
@@ -783,14 +841,85 @@ impl Plot {
         }
     }
 
+    /// Rebuilds the persistent data-relative scatter point buffers in
+    /// `frame.pools.scatter_points` whenever scatter data, options, theme or
+    /// DPR changed. Never runs during pan/zoom/hover.
+    fn refresh_scatter_batches(&mut self) {
+        if !self.scatter_dirty {
+            return;
+        }
+        self.scatter_dirty = false;
+        self.scatter_gen = self.scatter_gen.wrapping_add(1);
+        let generation = self.scatter_gen;
+        let dpr = self.dpr;
+        let pool = &mut self.frame.pools.scatter_points;
+        pool.clear();
+        for m in &mut self.marks {
+            m.scatter_batch = None;
+            if m.kind != MarkKind::Scatter || m.data.len() < 128 {
+                continue;
+            }
+            let (Some((x0, x1)), Some((y0, y1))) = (m.ext_x, m.ext_y) else {
+                continue;
+            };
+            let x_ref = x0.midpoint(x1);
+            let y_ref = y0.midpoint(y1);
+            let default_css = if m.opts.point_size.0 > 0.0 {
+                m.opts.point_size.0
+            } else {
+                6.0
+            };
+            let start = pool.len();
+            pool.reserve(m.data.len());
+            let d = &m.data;
+            let icon = m.opts.icon;
+            for i in 0..d.len() {
+                let (x, y) = (d.x[i], d.y[i]);
+                if !(x.is_finite() && y.is_finite()) {
+                    continue;
+                }
+                let sz_css = d
+                    .size
+                    .as_ref()
+                    .and_then(|c| c.get(i))
+                    .copied()
+                    .filter(|v| v.is_finite() && *v >= 0.0)
+                    .unwrap_or(default_css);
+                let sz_px = sz_css * dpr;
+                if sz_px <= 0.0 {
+                    continue;
+                }
+                pool.push(ferrochart_core::frame::ScatterPoint {
+                    dx: (x - x_ref) as f32,
+                    dy: (y - y_ref) as f32,
+                    size: sz_px,
+                    icon,
+                    color: m.point_color(i),
+                });
+            }
+            let len = pool.len() - start;
+            m.scatter_batch = Some(crate::mark::ScatterBatch {
+                generation,
+                x_ref,
+                y_ref,
+                span: ferrochart_core::geom::Span {
+                    start: u32::try_from(start).unwrap_or(u32::MAX),
+                    len: u32::try_from(len).unwrap_or(0),
+                },
+            });
+        }
+    }
+
     /// Builds the frame. `now_ms` drives kinetic panning (the clock of the
     /// input events' `time_ms`). Every layer is rebuilt; only the revisions
     /// of layers whose content changed are bumped (`Cursor` bumps only the
     /// overlay). The hovered element is hit-tested again in the new layout.
     pub fn build_frame(&mut self, now_ms: f64, text: &dyn TextMeasurer) {
+        let pre_inv = self.needs_redraw();
         self.step_kinetic(now_ms);
         self.refresh_stacks();
-        let inv = self.needs_redraw();
+        self.refresh_scatter_batches();
+        let inv = pre_inv.max(self.needs_redraw());
         if inv >= Invalidation::Light {
             self.revisions[LayerId::Background as usize] += 1;
             self.revisions[LayerId::Main as usize] += 1;
@@ -802,9 +931,18 @@ impl Plot {
             w: (self.size.w * self.dpr).round(),
             h: (self.size.h * self.dpr).round(),
         };
-        self.frame.begin(size, self.theme.background, inv);
-        for (layer, rev) in self.frame.layers.iter_mut().zip(self.revisions) {
-            layer.revision = rev;
+        let overlay_only = inv <= Invalidation::Cursor
+            && size.w > 0.0
+            && size.h > 0.0
+            && self.frame.begin_overlay(size, self.theme.background, inv);
+        if overlay_only {
+            self.frame.layers[LayerId::Overlay as usize].revision =
+                self.revisions[LayerId::Overlay as usize];
+        } else {
+            self.frame.begin(size, self.theme.background, inv);
+            for (layer, rev) in self.frame.layers.iter_mut().zip(self.revisions) {
+                layer.revision = rev;
+            }
         }
         self.invalidation = Invalidation::None;
         if size.w <= 0.0 || size.h <= 0.0 {
@@ -816,17 +954,20 @@ impl Plot {
         };
         let line_h = text.line_height(font);
         let pad = self.theme.axis_padding.to_px(self.dpr).0.round();
-        self.apply_auto_ranges();
-        self.layout_axes(text, font, line_h, pad, size);
-        self.emit_grid();
-        // Axes first: rule labels drawn with the marks cover tick labels.
-        self.emit_axes(text, font, line_h, pad);
-        self.emit_marks(text, font, line_h, pad);
-        // Geometry moved (pan, zoom, data): what is under the pointer may
-        // have changed. Reported now; drawn in this frame's overlay.
-        let before = self.invalidation;
-        self.update_hover();
-        self.invalidation = before;
+        if !overlay_only {
+            self.apply_auto_ranges();
+            self.layout_axes(text, font, line_h, pad, size);
+            self.emit_grid();
+            // Axes first: rule labels drawn with the marks cover tick labels.
+            self.emit_axes(text, font, line_h, pad);
+            self.emit_marks(text, font, line_h, pad);
+            self.frame.mark_main();
+            // Geometry moved (pan, zoom, data): what is under the pointer may
+            // have changed. Reported now; drawn in this frame's overlay.
+            let before = self.invalidation;
+            self.update_hover();
+            self.invalidation = before;
+        }
         self.emit_overlay(text, font, line_h, pad);
         if let Some(r) = self.reveal {
             r.push_pen(

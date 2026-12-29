@@ -290,20 +290,26 @@ impl Scene for PlotScene {
     ) -> bool {
         let weak = Rc::downgrade(host);
         for e in state.scene.plot.drain_events() {
-            let o = Object::new();
             let name = match e {
+                PlotEvent::Hover(_) => "hover",
+                PlotEvent::Click { .. } => "click",
+                PlotEvent::ViewChanged => "viewChange",
+            };
+            if !host.has_listener(name) {
+                continue;
+            }
+            let o = Object::new();
+            match e {
                 PlotEvent::Hover(hit) => {
                     set(&o, "hit", &hit_js(&weak, hit));
-                    "hover"
                 }
                 PlotEvent::Click { hit, x, y } => {
                     set(&o, "hit", &hit_js(&weak, hit));
                     set(&o, "x", &x.into());
                     set(&o, "y", &y.into());
-                    "click"
                 }
-                PlotEvent::ViewChanged => "viewChange",
-            };
+                PlotEvent::ViewChanged => {}
+            }
             out.push((name, o.into()));
         }
         false

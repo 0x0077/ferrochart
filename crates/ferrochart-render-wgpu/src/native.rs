@@ -40,6 +40,19 @@ pub trait GpuSeries {
     fn kind(&self) -> &'static str;
     /// Uploads data and runs compute work for `draw`.
     fn prepare(&mut self, ctx: &GpuSeriesCtx<'_>, draw: &CustomDraw, data: &ChartDataView<'_>);
+    /// Like [`prepare`](Self::prepare), recording compute passes into the
+    /// renderer's frame `encoder` so compute and render share a single GPU
+    /// submission. Defaults to calling [`prepare`](Self::prepare).
+    fn prepare_in_encoder(
+        &mut self,
+        ctx: &GpuSeriesCtx<'_>,
+        encoder: &mut wgpu::CommandEncoder,
+        draw: &CustomDraw,
+        data: &ChartDataView<'_>,
+    ) {
+        let _ = encoder;
+        self.prepare(ctx, draw, data);
+    }
     /// Records the draw into `pass`. The scissor is already set to the clip;
     /// it may set pipelines, bind groups and vertex buffers freely, but must
     /// not change the scissor or viewport.

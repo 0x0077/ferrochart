@@ -341,6 +341,38 @@ pub struct CustomDraw {
     pub clip: RectPx,
 }
 
+/// A data-relative scatter point stored in [`FramePools::scatter_points`] and
+/// transformed on the GPU by [`ScatterDraw`] so panning and zooming require
+/// zero per-point CPU work or vertex buffer uploads.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ScatterPoint {
+    /// X coordinate relative to the batch's frozen `f64` reference.
+    pub dx: f32,
+    /// Y coordinate relative to the batch's frozen `f64` reference.
+    pub dy: f32,
+    /// Diameter in physical pixels.
+    pub size: f32,
+    /// Built-in icon number (`transform_helpers::ICON_*`).
+    pub icon: u16,
+    /// Fill color.
+    pub color: Rgba,
+}
+
+/// A GPU-cached affine-transformed scatter batch (`FramePools::scatter_points[points]`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ScatterDraw {
+    /// Stable identifier of the batch within the plot/chart.
+    pub id: u64,
+    /// Data/style version: renderers upload the buffer only when this changes.
+    pub generation: u64,
+    /// Linear scale `(sx, sy)` mapping `(dx, dy)` to physical pixels.
+    pub scale: [f32; 2],
+    /// Linear offset `(ox, oy)` in physical pixels (`px = rel * scale + offset`).
+    pub offset: [f32; 2],
+    /// Span in [`FramePools::scatter_points`].
+    pub points: Span,
+}
+
 /// One draw command. All variants are `Copy` and hold no heap data.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum DrawCmd {
@@ -372,6 +404,8 @@ pub enum DrawCmd {
     Text(Span),
     /// Icons: `FramePools::icons[span]`.
     Icon(Span),
+    /// GPU-cached affine-transformed scatter points.
+    Scatter(ScatterDraw),
     /// Native drawing of a custom series; only for kinds the renderer
     /// declared.
     Custom(CustomDraw),
@@ -392,6 +426,9 @@ pub struct FramePools {
     pub text: String,
     /// Icons.
     pub icons: Vec<IconInst>,
+    /// Persistent data-relative scatter points (cleared explicitly when
+    /// scatter data changes, not on pan/zoom frames).
+    pub scatter_points: Vec<ScatterPoint>,
 }
 
 impl FramePools {
@@ -442,6 +479,20 @@ pub enum LayerId {
     Overlay = 2,
 }
 
+/// Snapshot of pool lengths after Background and Main layers are emitted, so
+/// cursor-only frames can truncate back to it and rebuild only the Overlay
+/// layer without touching Background or Main.
+#[derive(Clone, Copy, Debug, Default)]
+struct PoolMark {
+    rects: usize,
+    lines: usize,
+    points: usize,
+    text_runs: usize,
+    text: usize,
+    icons: usize,
+    styles: usize,
+}
+
 /// The draw description of one frame.
 ///
 /// # Examples
@@ -471,6 +522,7 @@ pub struct Frame {
     pub pools: FramePools,
     /// Resolved series styles, referenced by [`SeriesStyleRef`].
     pub styles: Vec<SeriesStyle>,
+    main_mark: Option<PoolMark>,
 }
 
 fn span_of(start: usize, len: usize) -> Span {
@@ -505,6 +557,64 @@ impl Frame {
         for layer in &mut self.layers {
             layer.cmds.clear();
         }
+        self.main_mark = None;
+    }
+
+    /// Marks the end of Background and Main layer emission so a subsequent
+    /// cursor-only frame can reuse them via [`begin_overlay`](Self::begin_overlay).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use ferrochart_core::frame::{Frame, Invalidation, LayerId, RectInst};
+    /// use ferrochart_core::geom::{RectPx, Rgba, SizePx};
+    ///
+    /// let mut frame = Frame::default();
+    /// let size = SizePx { w: 100.0, h: 50.0 };
+    /// let clear = Rgba::hex(0xFF);
+    /// frame.begin(size, clear, Invalidation::Full);
+    /// frame.push_rect(LayerId::Main, RectInst { rect: RectPx::default(), color: clear });
+    /// frame.mark_main();
+    /// frame.push_rect(LayerId::Overlay, RectInst { rect: RectPx::default(), color: clear });
+    /// assert!(frame.begin_overlay(size, clear, Invalidation::Cursor));
+    /// assert_eq!(frame.layers[1].cmds.len(), 1);
+    /// assert!(frame.layers[2].cmds.is_empty());
+    /// assert_eq!(frame.pools.rects.len(), 1);
+    /// ```
+    pub fn mark_main(&mut self) {
+        self.main_mark = Some(PoolMark {
+            rects: self.pools.rects.len(),
+            lines: self.pools.lines.len(),
+            points: self.pools.points.len(),
+            text_runs: self.pools.text_runs.len(),
+            text: self.pools.text.len(),
+            icons: self.pools.icons.len(),
+            styles: self.styles.len(),
+        });
+    }
+
+    /// Starts an overlay-only frame when Background and Main are still valid
+    /// for `size` and `clear`: truncates pools back to the checkpoint recorded
+    /// by [`mark_main`](Self::mark_main), clears only `LayerId::Overlay`, and
+    /// returns `true`. Returns `false` if a full rebuild is required.
+    #[allow(clippy::float_cmp)]
+    pub fn begin_overlay(&mut self, size: SizePx, clear: Rgba, invalidation: Invalidation) -> bool {
+        let Some(m) = self.main_mark else {
+            return false;
+        };
+        if self.size_px != size || self.clear_color != clear {
+            return false;
+        }
+        self.invalidation = invalidation;
+        self.pools.rects.truncate(m.rects);
+        self.pools.lines.truncate(m.lines);
+        self.pools.points.truncate(m.points);
+        self.pools.text_runs.truncate(m.text_runs);
+        self.pools.text.truncate(m.text);
+        self.pools.icons.truncate(m.icons);
+        self.styles.truncate(m.styles);
+        self.layers[LayerId::Overlay as usize].cmds.clear();
+        true
     }
 
     /// Pre-allocates pools so that typical frames do not allocate.

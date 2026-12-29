@@ -247,6 +247,49 @@ impl Footprint {
         }
         Ok(opened)
     }
+
+    fn push_trade_deferred(
+        &mut self,
+        time: Timestamp,
+        price: f64,
+        size: f64,
+        side: Side,
+    ) -> Result<()> {
+        if !(size.is_finite() && size >= 0.0) {
+            return Err(Error::InvalidArgument(
+                "trade sizes must be finite and non-negative",
+            ));
+        }
+        let level = self
+            .grid
+            .price_levels()
+            .level(price)
+            .ok_or(Error::InvalidArgument("trade prices must be finite"))?;
+        let col = crate::column_start(time, self.opts.timeframe_ms);
+        if self.grid.times().last().is_some_and(|&t| col < t) {
+            return Err(Error::TimeNotIncreasing {
+                index: self.grid.columns(),
+            });
+        }
+        if size == 0.0 {
+            return Ok(());
+        }
+        self.close.try_reserve(1).map_err(|_| Error::OutOfMemory)?;
+        let side = self.rule.classify(price, side);
+        let v = size as f32;
+        let (a, b) = if side == Side::Sell {
+            (v, 0.0)
+        } else {
+            (0.0, v)
+        };
+        let opened = self.grid.add_deferred(col, level, a, b, Combine::Sum)?;
+        if opened {
+            self.close.push(price);
+        } else if let Some(c) = self.close.last_mut() {
+            *c = price;
+        }
+        Ok(())
+    }
 }
 
 impl crate::TradeSink for Footprint {
@@ -259,11 +302,12 @@ impl crate::TradeSink for Footprint {
     }
 
     fn apply(&mut self, trades: &TickColumns, range: Range<usize>) -> Result<()> {
-        for i in range {
+        let res = range.into_iter().try_for_each(|i| {
             let (t, p, s, side) = trades.get(i);
-            self.push_trade(t, p, s, side)?;
-        }
-        Ok(())
+            self.push_trade_deferred(t, p, s, side)
+        });
+        self.grid.finish_batch();
+        res
     }
 }
 

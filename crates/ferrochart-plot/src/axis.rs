@@ -234,6 +234,20 @@ impl PxMap {
         };
         self.origin + (u - self.a) * self.scale
     }
+
+    /// Affine transform `(scale, offset)` such that
+    /// `px(v) == (v - v_ref) * scale + offset`; `None` for logarithmic axes.
+    #[inline]
+    pub fn affine(&self, v_ref: f64) -> Option<(f32, f32)> {
+        if self.log {
+            return None;
+        }
+        let offset = self.origin + (v_ref + self.shift - self.a) * self.scale;
+        if !(self.scale.is_finite() && offset.is_finite()) {
+            return None;
+        }
+        Some((self.scale as f32, offset as f32))
+    }
 }
 
 impl Axis {

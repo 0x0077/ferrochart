@@ -48,6 +48,23 @@ fn pos(i: i64) -> usize {
     usize::try_from(i).unwrap_or(0)
 }
 
+/// Borrowed level-0 `f32` data of a compact series.
+#[derive(Clone, Copy)]
+pub(crate) struct RawF32<'a> {
+    pub first: i64,
+    pub open: &'a [f32],
+    pub high: &'a [f32],
+    pub low: &'a [f32],
+    pub close: &'a [f32],
+    pub volume: Option<&'a [f32]>,
+}
+
+impl RawF32<'_> {
+    pub fn end(&self) -> i64 {
+        self.first + i64::try_from(self.open.len()).unwrap_or(i64::MAX)
+    }
+}
+
 /// Borrowed level-0 data of a series.
 #[derive(Clone, Copy)]
 pub(crate) struct Raw<'a> {
@@ -123,21 +140,260 @@ impl LodLevel {
     /// Builds buckets `first..end` with `f`, allocating exactly.
     fn build(first: i64, end: i64, has_volume: bool, f: impl Fn(i64) -> Bucket) -> Result<Self> {
         let n = pos(end - first);
-        let mut cols: [Vec<f32>; 5] = Default::default();
-        for c in &mut cols {
-            c.try_reserve_exact(n).map_err(|_| Error::OutOfMemory)?;
+        let mut o = Vec::new();
+        let mut h = Vec::new();
+        let mut l = Vec::new();
+        let mut c = Vec::new();
+        let mut v = Vec::new();
+        for col in [&mut o, &mut h, &mut l, &mut c] {
+            col.try_reserve_exact(n).map_err(|_| Error::OutOfMemory)?;
+        }
+        if has_volume {
+            v.try_reserve_exact(n).map_err(|_| Error::OutOfMemory)?;
         }
         for b in first..end {
             let x = f(b);
-            cols[0].push(x.open);
-            cols[1].push(x.high);
-            cols[2].push(x.low);
-            cols[3].push(x.close);
+            o.push(x.open);
+            h.push(x.high);
+            l.push(x.low);
+            c.push(x.close);
             if has_volume {
-                cols[4].push(x.volume);
+                v.push(x.volume);
             }
         }
-        let [o, h, l, c, v] = cols;
+        Ok(Self {
+            first,
+            open: DeqColumn::from_vec(o),
+            high: DeqColumn::from_vec(h),
+            low: DeqColumn::from_vec(l),
+            close: DeqColumn::from_vec(c),
+            volume: has_volume.then(|| DeqColumn::from_vec(v)),
+        })
+    }
+
+    /// Fast full build of level 2 from raw `f64` columns: processes aligned
+    /// interior 4-bar groups directly from slices without per-bar clamping.
+    fn build_level2(raw: &Raw<'_>) -> Result<Self> {
+        let has_volume = raw.volume.is_some();
+        let first = bucket_of(raw.first, 2);
+        let end = bucket_of(raw.end() - 1, 2) + 1;
+        let n = pos(end - first);
+        let mut o = Vec::new();
+        let mut h = Vec::new();
+        let mut l = Vec::new();
+        let mut c = Vec::new();
+        let mut v = Vec::new();
+        for col in [&mut o, &mut h, &mut l, &mut c] {
+            col.try_reserve_exact(n).map_err(|_| Error::OutOfMemory)?;
+        }
+        if has_volume {
+            v.try_reserve_exact(n).map_err(|_| Error::OutOfMemory)?;
+        }
+
+        if n <= 2 {
+            for b in first..end {
+                let x = raw_bucket(raw, b);
+                o.push(x.open);
+                h.push(x.high);
+                l.push(x.low);
+                c.push(x.close);
+                if has_volume {
+                    v.push(x.volume);
+                }
+            }
+        } else {
+            // Leading partial/boundary bucket.
+            let x = raw_bucket(raw, first);
+            o.push(x.open);
+            h.push(x.high);
+            l.push(x.low);
+            c.push(x.close);
+            if has_volume {
+                v.push(x.volume);
+            }
+
+            // Strictly interior buckets: every bucket has exactly 4 bars in bounds.
+            let p0 = pos(bucket_start(first + 1, 2) - raw.first);
+            let interior = n - 2;
+            let p_end = p0 + interior * 4;
+            let os = &raw.open[p0..p_end];
+            let hs = &raw.high[p0..p_end];
+            let ls = &raw.low[p0..p_end];
+            let cs = &raw.close[p0..p_end];
+            if let Some(vol) = raw.volume {
+                let vs = &vol[p0..p_end];
+                for k in 0..interior {
+                    let i = k * 4;
+                    let high = f64::NEG_INFINITY
+                        .max(hs[i])
+                        .max(hs[i + 1])
+                        .max(hs[i + 2])
+                        .max(hs[i + 3]);
+                    let low = f64::INFINITY
+                        .min(ls[i])
+                        .min(ls[i + 1])
+                        .min(ls[i + 2])
+                        .min(ls[i + 3]);
+                    // Fast path: when all 4 open/close endpoints are non-NaN,
+                    // open is the first bar and close is the last bar.
+                    let (o0, c3) = (os[i], cs[i + 3]);
+                    let open = if !o0.is_nan() {
+                        o0
+                    } else if !os[i + 1].is_nan() {
+                        os[i + 1]
+                    } else if !os[i + 2].is_nan() {
+                        os[i + 2]
+                    } else {
+                        os[i + 3]
+                    };
+                    let close = if !c3.is_nan() {
+                        c3
+                    } else if !cs[i + 2].is_nan() {
+                        cs[i + 2]
+                    } else if !cs[i + 1].is_nan() {
+                        cs[i + 1]
+                    } else {
+                        cs[i]
+                    };
+                    let mut sum = 0.0;
+                    for &vv in &vs[i..i + 4] {
+                        if !vv.is_nan() {
+                            sum += vv;
+                        }
+                    }
+                    o.push(open as f32);
+                    h.push(f32_up(high));
+                    l.push(f32_down(low));
+                    c.push(close as f32);
+                    v.push(sum as f32);
+                }
+            } else {
+                for k in 0..interior {
+                    let i = k * 4;
+                    let high = f64::NEG_INFINITY
+                        .max(hs[i])
+                        .max(hs[i + 1])
+                        .max(hs[i + 2])
+                        .max(hs[i + 3]);
+                    let low = f64::INFINITY
+                        .min(ls[i])
+                        .min(ls[i + 1])
+                        .min(ls[i + 2])
+                        .min(ls[i + 3]);
+                    let (o0, c3) = (os[i], cs[i + 3]);
+                    let open = if !o0.is_nan() {
+                        o0
+                    } else if !os[i + 1].is_nan() {
+                        os[i + 1]
+                    } else if !os[i + 2].is_nan() {
+                        os[i + 2]
+                    } else {
+                        os[i + 3]
+                    };
+                    let close = if !c3.is_nan() {
+                        c3
+                    } else if !cs[i + 2].is_nan() {
+                        cs[i + 2]
+                    } else if !cs[i + 1].is_nan() {
+                        cs[i + 1]
+                    } else {
+                        cs[i]
+                    };
+                    o.push(open as f32);
+                    h.push(f32_up(high));
+                    l.push(f32_down(low));
+                    c.push(close as f32);
+                }
+            }
+
+            // Trailing partial/boundary bucket.
+            let x = raw_bucket(raw, end - 1);
+            o.push(x.open);
+            h.push(x.high);
+            l.push(x.low);
+            c.push(x.close);
+            if has_volume {
+                v.push(x.volume);
+            }
+        }
+
+        Ok(Self {
+            first,
+            open: DeqColumn::from_vec(o),
+            high: DeqColumn::from_vec(h),
+            low: DeqColumn::from_vec(l),
+            close: DeqColumn::from_vec(c),
+            volume: has_volume.then(|| DeqColumn::from_vec(v)),
+        })
+    }
+
+    /// Fast full build of level `k + 1` from `child` (level `k`).
+    fn build_from_child(child: &Self, first: i64, end: i64) -> Result<Self> {
+        let has_volume = child.volume.is_some();
+        let n = pos(end - first);
+        if n <= 2 {
+            return Self::build(first, end, has_volume, |b| child_bucket(child, b));
+        }
+        let mut o = Vec::new();
+        let mut h = Vec::new();
+        let mut l = Vec::new();
+        let mut c = Vec::new();
+        let mut v = Vec::new();
+        for col in [&mut o, &mut h, &mut l, &mut c] {
+            col.try_reserve_exact(n).map_err(|_| Error::OutOfMemory)?;
+        }
+        if has_volume {
+            v.try_reserve_exact(n).map_err(|_| Error::OutOfMemory)?;
+        }
+        let x = child_bucket(child, first);
+        o.push(x.open);
+        h.push(x.high);
+        l.push(x.low);
+        c.push(x.close);
+        if has_volume {
+            v.push(x.volume);
+        }
+
+        let p0 = pos(2 * (first + 1) - child.first);
+        let interior = n - 2;
+        let p_end = p0 + interior * 2;
+        let os = &child.open[p0..p_end];
+        let hs = &child.high[p0..p_end];
+        let ls = &child.low[p0..p_end];
+        let cs = &child.close[p0..p_end];
+        if let Some(vol) = child.volume.as_deref() {
+            let vs = &vol[p0..p_end];
+            for k in 0..interior {
+                let i = k * 2;
+                let (o0, o1) = (os[i], os[i + 1]);
+                let (c0, c1) = (cs[i], cs[i + 1]);
+                o.push(if o0.is_nan() { o1 } else { o0 });
+                h.push(hs[i].max(hs[i + 1]));
+                l.push(ls[i].min(ls[i + 1]));
+                c.push(if c1.is_nan() { c0 } else { c1 });
+                v.push((f64::from(vs[i]) + f64::from(vs[i + 1])) as f32);
+            }
+        } else {
+            for k in 0..interior {
+                let i = k * 2;
+                let (o0, o1) = (os[i], os[i + 1]);
+                let (c0, c1) = (cs[i], cs[i + 1]);
+                o.push(if o0.is_nan() { o1 } else { o0 });
+                h.push(hs[i].max(hs[i + 1]));
+                l.push(ls[i].min(ls[i + 1]));
+                c.push(if c1.is_nan() { c0 } else { c1 });
+            }
+        }
+
+        let x = child_bucket(child, end - 1);
+        o.push(x.open);
+        h.push(x.high);
+        l.push(x.low);
+        c.push(x.close);
+        if has_volume {
+            v.push(x.volume);
+        }
+
         Ok(Self {
             first,
             open: DeqColumn::from_vec(o),
@@ -243,47 +499,109 @@ fn child_bucket(child: &LodLevel, b: i64) -> Bucket {
     }
 }
 
-/// The LOD pyramid of one OHLC series. `levels[i]` is level `i + 2`.
+/// Bucket `b` of level `k` (`k >= 2`), computed from compact `f32` raw bars.
+fn raw_bucket_f32(raw: &RawF32<'_>, b: i64, k: u32) -> Bucket {
+    let lo = bucket_start(b, k).max(raw.first);
+    let hi = bucket_start(b + 1, k).min(raw.end());
+    let (s, e) = (pos(lo - raw.first), pos(hi - raw.first));
+    let mut high = f32::NEG_INFINITY;
+    let mut low = f32::INFINITY;
+    let mut volume = 0.0_f64;
+    let mut open = f32::NAN;
+    let mut close = f32::NAN;
+    for p in s..e {
+        high = high.max(raw.high[p]);
+        low = low.min(raw.low[p]);
+        if open.is_nan() {
+            open = raw.open[p];
+        }
+        if !raw.close[p].is_nan() {
+            close = raw.close[p];
+        }
+        if let Some(v) = raw.volume
+            && !v[p].is_nan()
+        {
+            volume += f64::from(v[p]);
+        }
+    }
+    Bucket {
+        open,
+        high,
+        low,
+        close,
+        volume: volume as f32,
+    }
+}
+
+/// The LOD pyramid of one OHLC series. `levels[i]` is level `i + base_level`.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Lod {
     levels: Vec<LodLevel>,
+    /// Lowest built level (`0` means [`MIN_LOD_LEVEL`] = 2).
+    base_level: u8,
 }
 
 impl Lod {
+    /// Lowest level built in this pyramid (`2` for full storage, `3` for compact).
+    pub fn min_level(&self) -> u8 {
+        if self.base_level == 0 {
+            MIN_LOD_LEVEL
+        } else {
+            self.base_level
+        }
+    }
+
     /// Full build from the raw data. O(n).
     pub fn build(raw: &Raw<'_>) -> Result<Self> {
         let mut lod = Self::default();
         if raw.open.is_empty() {
             return Ok(lod);
         }
-        let has_volume = raw.volume.is_some();
-        let first = bucket_of(raw.first, 2);
-        let end = bucket_of(raw.end() - 1, 2) + 1;
+        lod.levels.try_reserve(24).map_err(|_| Error::OutOfMemory)?;
+        lod.levels.push(LodLevel::build_level2(raw)?);
+        while lod.add_level_if_needed(raw.end() - 1)? {}
+        Ok(lod)
+    }
+
+    /// Full build from compact `f32` raw data starting at level 3 (8 bars/bucket,
+    /// half the LOD memory of level 2). O(n).
+    pub fn build_compact_f32(raw: &RawF32<'_>) -> Result<Self> {
+        const COMPACT_MIN: u8 = 3;
+        let mut lod = Self {
+            levels: Vec::new(),
+            base_level: COMPACT_MIN,
+        };
+        if raw.open.is_empty() {
+            return Ok(lod);
+        }
+        let k = u32::from(COMPACT_MIN);
+        let first = bucket_of(raw.first, k);
+        let end = bucket_of(raw.end() - 1, k) + 1;
         lod.levels.try_reserve(24).map_err(|_| Error::OutOfMemory)?;
         lod.levels
-            .push(LodLevel::build(first, end, has_volume, |b| {
-                raw_bucket(raw, b)
+            .push(LodLevel::build(first, end, raw.volume.is_some(), |b| {
+                raw_bucket_f32(raw, b, k)
             })?);
         while lod.add_level_if_needed(raw.end() - 1)? {}
         Ok(lod)
     }
 
-    /// Number of built levels; the highest level is `MIN_LOD_LEVEL + count - 1`.
+    /// Number of built levels; the highest level is `min_level() + count - 1`.
     #[cfg(test)]
     pub fn level_count(&self) -> usize {
         self.levels.len()
     }
 
-    /// Level `k` (`k >= 2`), if built.
+    /// Level `k` (`k >= min_level()`), if built.
     pub fn level(&self, k: u8) -> Option<&LodLevel> {
-        let i = usize::from(k.checked_sub(MIN_LOD_LEVEL)?);
+        let i = usize::from(k.checked_sub(self.min_level())?);
         self.levels.get(i)
     }
 
     /// Highest built level, or `None` if there are no levels.
     pub fn max_level(&self) -> Option<u8> {
         let n = u8::try_from(self.levels.len()).ok()?;
-        n.checked_sub(1).map(|top| top + MIN_LOD_LEVEL)
+        n.checked_sub(1).map(|top| top + self.min_level())
     }
 
     /// Adds one level above the current top if the top still has more than two
@@ -295,11 +613,10 @@ impl Lod {
         if top.len() <= 2 {
             return Ok(false);
         }
-        let k = u32::try_from(self.levels.len()).unwrap_or(u32::MAX) + 2; // new level
+        let k = u32::try_from(self.levels.len()).unwrap_or(u32::MAX) + u32::from(self.min_level());
         let first = top.first >> 1;
         let end = bucket_of(last_index, k) + 1;
-        let has_volume = top.volume.is_some();
-        let level = LodLevel::build(first, end, has_volume, |b| child_bucket(top, b))?;
+        let level = LodLevel::build_from_child(top, first, end)?;
         self.levels.try_reserve(1).map_err(|_| Error::OutOfMemory)?;
         self.levels.push(level);
         Ok(true)
@@ -308,13 +625,128 @@ impl Lod {
     /// Reserves room so that [`update`](Self::update) for data covering
     /// `new_first..new_end` cannot fail.
     pub fn reserve(&mut self, new_first: i64, new_end: i64) -> Result<()> {
+        let base = u32::from(self.min_level());
         for (i, level) in self.levels.iter_mut().enumerate() {
-            let k = u32::try_from(i).unwrap_or(u32::MAX) + 2;
+            let k = u32::try_from(i).unwrap_or(u32::MAX) + base;
             let first = bucket_of(new_first, k);
             let end = bucket_of(new_end - 1, k) + 1;
             level.reserve(pos(level.first - first), pos(end - level.end()))?;
         }
         Ok(())
+    }
+
+    /// Updates the pyramid from compact `f32` raw data.
+    pub fn update_f32(&mut self, raw: &RawF32<'_>, changed: IdxSpan) {
+        if raw.open.is_empty() || changed.is_empty() {
+            return;
+        }
+        if self.levels.is_empty() {
+            if let Ok(lod) = Self::build_compact_f32(raw) {
+                *self = lod;
+            }
+            return;
+        }
+        let base = u32::from(self.min_level());
+        let last = raw.end() - 1;
+        for i in 0..self.levels.len() {
+            let k = u32::try_from(i).unwrap_or(u32::MAX) + base;
+            let (below, rest) = self.levels.split_at_mut(i);
+            let level = &mut rest[0];
+            level.cover(bucket_of(raw.first, k), bucket_of(last, k) + 1);
+            let from = bucket_of(changed.start.max(raw.first), k);
+            let to = bucket_of((changed.end - 1).min(last), k) + 1;
+            for b in from..to {
+                let x = match below.last() {
+                    None => raw_bucket_f32(raw, b, k),
+                    Some(child) => child_bucket(child, b),
+                };
+                level.set(b, x);
+            }
+        }
+        while let Ok(true) = self.add_level_if_needed(last) {}
+    }
+
+    /// Truncates the pyramid from compact `f32` raw data.
+    pub fn truncate_f32(&mut self, raw: &RawF32<'_>) {
+        if raw.open.is_empty() {
+            self.levels.clear();
+            return;
+        }
+        let base = u32::from(self.min_level());
+        let last = raw.end() - 1;
+        for i in 0..self.levels.len() {
+            let k = u32::try_from(i).unwrap_or(u32::MAX) + base;
+            let (below, rest) = self.levels.split_at_mut(i);
+            let level = &mut rest[0];
+            let b = bucket_of(last, k);
+            let extra = pos(level.end() - (b + 1));
+            for c in level.columns_mut() {
+                c.truncate_ends(0, extra);
+            }
+            if level.contains(b) {
+                let x = match below.last() {
+                    None => raw_bucket_f32(raw, b, k),
+                    Some(child) => child_bucket(child, b),
+                };
+                level.set(b, x);
+            }
+        }
+    }
+
+    /// Extremes over compact `f32` raw data.
+    pub fn extremes_f32(&self, raw: &RawF32<'_>, from: i64, to: i64) -> Option<(f64, f64)> {
+        let a = from.max(raw.first);
+        let b = to.min(raw.end());
+        if a >= b {
+            return None;
+        }
+        let mut lo = f64::INFINITY;
+        let mut hi = f64::NEG_INFINITY;
+        let mut scan = |s: i64, e: i64| {
+            for p in pos(s - raw.first)..pos(e - raw.first) {
+                lo = lo.min(f64::from(raw.low[p]));
+                hi = hi.max(f64::from(raw.high[p]));
+            }
+        };
+        let base = u32::from(self.min_level());
+        let step = 1_i64 << base;
+        let a2 = bucket_start(bucket_of(a + step - 1, base), base);
+        let b2 = bucket_start(bucket_of(b, base), base);
+        if self.levels.is_empty() || a2 >= b2 {
+            scan(a, b);
+            return Some((lo, hi));
+        }
+        scan(a, a2);
+        scan(b2, b);
+
+        let mut take = |level: &LodLevel, x: i64| {
+            let bucket = level.get(x);
+            lo = lo.min(f64::from(bucket.low));
+            hi = hi.max(f64::from(bucket.high));
+        };
+        let (mut l, mut r) = (bucket_of(a2, base), bucket_of(b2, base));
+        for (i, level) in self.levels.iter().enumerate() {
+            if i + 1 == self.levels.len() {
+                for x in l..r {
+                    take(level, x);
+                }
+                break;
+            }
+            if l & 1 == 1 {
+                take(level, l);
+                l += 1;
+            }
+            if r & 1 == 1 {
+                r -= 1;
+                take(level, r);
+            }
+            if l >= r {
+                break;
+            }
+            l >>= 1;
+            r >>= 1;
+        }
+        Some((lo, hi))
     }
 
     /// Updates the pyramid after the slots in `changed` were written. `raw` is the

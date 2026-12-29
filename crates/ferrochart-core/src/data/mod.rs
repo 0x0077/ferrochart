@@ -11,7 +11,7 @@ pub(crate) mod value;
 pub use change_log::{ChangeLog, DataDelta};
 pub use deq_column::DeqColumn;
 pub use lod::{ANCHOR, MIN_LOD_LEVEL};
-pub use ohlc::{BarUpdate, Column, DataChange, OhlcLevelView, ValidationMode};
+pub use ohlc::{BarUpdate, Column, DataChange, OhlcLevelView, StorageMode, ValidationMode};
 pub use time_index::{SeriesMapping, TimeIndex};
 
 /// UTC timestamp in milliseconds. The engine does not handle time zones internally;
